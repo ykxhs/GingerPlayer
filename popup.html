@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GingerPlayer</title>
+  <link rel="stylesheet" href="css/popup.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+
+<body>
+  <div class="container">
+    <header>
+      <h1>GingerPlayer</h1>
+    </header>
+
+    <!-- 添加选项卡导航 -->
+    <div class="tab-navigation">
+      <button class="tab-btn active" data-tab="player-tab"><i class="fa-solid fa-music"></i> 播放器</button>
+      <button class="tab-btn" data-tab="video-tab"><i class="fa-solid fa-video"></i> 添加歌曲</button>
+      <button class="tab-btn" data-tab="playlist-tab"><i class="fa-solid fa-list"></i> 歌单</button>
+    </div>
+
+    <!-- 选项卡内容区域 -->
+    <div class="tab-content">
+      <!-- 播放器选项卡 -->
+      <div id="player-tab" class="tab-pane active">
+        <div class="player-card">
+          <div class="player-container">
+            <div id="currentSongInfo" class="song-info">
+              <div class="song-cover">
+                <i class="fa-solid fa-music"></i>
+              </div>
+              <div class="song-details">
+                <span id="currentSongName">没有播放歌曲！</span>
+                <span id="currentSinger" class="singer-name">--</span>
+              </div>
+            </div>
+            
+            <div class="player-progress">
+              <div class="progress-container" id="progressContainer">
+                <div class="progress-bar" id="progressBar"></div>
+              </div>
+              <div class="time-display">
+                <span id="currentTime">00:00</span> / <span id="totalTime">00:00</span>
+              </div>
+            </div>
+
+            <div class="controls-buttons">
+              <button id="prevBtn" class="control-btn"><i class="fa-solid fa-backward-step"></i></button>
+              <button id="playBtn" class="control-btn play-btn"><i class="fa-solid fa-play"></i></button>
+              <button id="nextBtn" class="control-btn"><i class="fa-solid fa-forward-step"></i></button>
+              
+              <div class="volume-control">
+                <i class="fa-solid fa-volume-high volume-icon"></i>
+                <input type="range" id="volumeSlider" min="0" max="1" step="0.1" value="0.7">
+              </div>
+              <button id="playlistBtn" class="control-btn" title="当前播放列表"><i class="fa-solid fa-list"></i></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 视频信息选项卡 -->
+      <div id="video-tab" class="tab-pane">
+        <div id="videoInfo" class="video-info">
+          <h3>视频信息</h3>
+          <div class="video-meta">
+            <div id="videoTitle" class="title">视频标题</div>
+            <div id="videoAuthor">UP主: <span></span></div>
+          </div>
+          
+          <div class="form-grid">
+            <div class="input-group">
+              <label for="startTime">开始时间:</label>
+              <input type="text" id="startTime" placeholder="例如: 00:15">
+            </div>
+            <div class="input-group">
+              <label for="endTime">结束时间:</label>
+              <input type="text" id="endTime" placeholder="例如: 01:45">
+            </div>
+            <div class="input-group">
+              <label for="songName">歌名:</label>
+              <input type="text" id="songName" placeholder="默认为当前标题">
+            </div>
+            <div class="input-group">
+              <label for="singer">歌手:</label>
+              <input type="text" id="singer" placeholder="默认为当前UP主">
+            </div>
+          </div>
+          
+          <div class="save-section">
+            <div class="target-playlist">
+              <label for="playlistSelect">保存到:</label>
+              <select id="playlistSelect">
+                <!-- 歌单选项将通过JavaScript动态添加 -->
+              </select>
+            </div>
+            <button id="saveSongBtn" class="btn primary-btn"><i class="fa-solid fa-save"></i> 保存</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 歌单选项卡 -->
+      <div id="playlist-tab" class="tab-pane">
+        <div class="playlist-section">
+          <h3>我的歌单</h3>
+          <div class="playlist-selector">
+            <div class="playlist-selector-row">
+              <div class="search-wrapper">
+                <i class="fa-solid fa-search search-icon"></i>
+                <input type="text" id="playlistSearch" placeholder="搜索歌曲...">
+              </div>
+              <select id="playlistSelect">
+                <!-- 选项将通过 JavaScript 动态添加 -->
+              </select>
+            </div>
+          </div>
+          
+          <div class="song-table-container">
+            <table id="songDisplay" class="song-display">
+              <thead>
+                <tr>
+                  <th class="col-song">歌曲名</th>
+                  <th class="col-artist">歌手</th>
+                  <th class="col-duration">时长</th>
+                  <th class="col-status">状态</th>
+                  <th class="col-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <!-- 歌曲行会通过 JavaScript 动态添加 -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 引入工具函数模块 -->
+  <script src="js/utils.js"></script>
+  <script src="js/popup.js"></script>
+</body>
+
+</html>
