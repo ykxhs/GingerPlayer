@@ -19,7 +19,7 @@
     <div class="tab-navigation">
       <button class="tab-btn active" data-tab="player-tab"><i class="fa-solid fa-music"></i> 播放器</button>
       <button class="tab-btn" data-tab="video-tab"><i class="fa-solid fa-video"></i> 添加歌曲</button>
-      <button class="tab-btn" data-tab="playlist-tab"><i class="fa-solid fa-list"></i> 歌单</button>
+      <button class="tab-btn" data-tab="manage-tab"><i class="fa-solid fa-list"></i> 管理</button>
     </div>
 
     <!-- 选项卡内容区域 -->
@@ -57,31 +57,70 @@
                 <input type="range" id="volumeSlider" min="0" max="1" step="0.1" value="0.7">
               </div>
               <button id="playlistBtn" class="control-btn" title="当前播放列表"><i class="fa-solid fa-list"></i></button>
+              <button id="searchBtn" class="control-btn" title="搜索歌曲或歌单"><i class="fa-solid fa-search"></i></button>
             </div>
           </div>
         </div>
         
-        <!-- 修改搜索功能，移除搜索类型选择器 -->
-        <div class="search-section">
+        <!-- 添加播放列表弹出面板 -->
+        <div id="currentPlaylistPanel" class="playlist-panel">
+          <div class="playlist-header">
+            <h3>当前播放列表</h3>
+            <button id="closePlaylistBtn" class="close-btn"><i class="fa-solid fa-times"></i></button>
+          </div>
+          <div id="currentPlaylistContent" class="playlist-content">
+            <div id="playlistEmptyMsg" class="playlist-empty">
+              <p>播放列表为空</p>
+            </div>
+            <ul id="currentPlaylistItems" class="playlist-items">
+              <!-- 播放列表项将由JS动态添加 -->
+            </ul>
+          </div>
+        </div>
+        
+        <!-- 修改搜索部分，改为弹出面板形式 -->
+        <div id="searchPanel" class="search-panel">
           <div class="search-header">
-            <h3>搜索歌曲</h3>
+            <h3>搜索</h3>
+            <button id="closeSearchBtn" class="close-btn"><i class="fa-solid fa-times"></i></button>
           </div>
           <div class="search-container">
+            <div class="search-type-selector">
+              <select id="searchTypeSelect">
+                <option value="song">歌曲</option>
+                <option value="playlist">歌单</option>
+              </select>
+            </div>
             <div class="input-group search-input">
               <input type="text" id="searchInput" placeholder="搜索歌曲名或歌手...">
-              <button id="searchBtn" class="search-btn"><i class="fa-solid fa-search"></i></button>
+              <button id="performSearchBtn" class="search-btn"><i class="fa-solid fa-search"></i></button>
             </div>
           </div>
           
           <!-- 搜索结果 -->
           <div id="searchResults" class="search-results">
-            <div class="results-header">
-              <span>歌曲名</span>
-              <span>歌手</span>
-              <span>操作</span>
+            <!-- 歌曲搜索结果 -->
+            <div id="songSearchResults" class="search-results-inner active">
+              <div class="results-header">
+                <span>歌曲名</span>
+                <span>歌手</span>
+                <span>操作</span>
+              </div>
+              <div id="resultsList" class="results-list">
+                <!-- 搜索结果将由JS动态添加 -->
+              </div>
             </div>
-            <div id="resultsList" class="results-list">
-              <!-- 搜索结果将由JS动态添加 -->
+            
+            <!-- 歌单搜索结果 -->
+            <div id="playlistSearchResults" class="search-results-inner">
+              <div class="results-header">
+                <span>歌单名称</span>
+                <span>歌曲数</span>
+                <span>操作</span>
+              </div>
+              <div id="playlistResultsList" class="results-list">
+                <!-- 歌单搜索结果将由JS动态添加 -->
+              </div>
             </div>
           </div>
         </div>

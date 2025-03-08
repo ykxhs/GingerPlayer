@@ -35,6 +35,13 @@ document.addEventListener('DOMContentLoaded', function () {
         totalTimeDisplay: document.getElementById('totalTime'),
         volumeSlider: document.getElementById('volumeSlider'),
         
+        // 播放列表相关
+        playlistBtn: document.getElementById('playlistBtn'),
+        currentPlaylistPanel: document.getElementById('currentPlaylistPanel'),
+        closePlaylistBtn: document.getElementById('closePlaylistBtn'),
+        currentPlaylistItems: document.getElementById('currentPlaylistItems'),
+        playlistEmptyMsg: document.getElementById('playlistEmptyMsg'),
+        
         // 选项卡导航
         tabButtons: document.querySelectorAll('.tab-btn'),
         tabPanes: document.querySelectorAll('.tab-pane'),
@@ -43,7 +50,14 @@ document.addEventListener('DOMContentLoaded', function () {
         searchInput: document.getElementById('searchInput'),
         searchBtn: document.getElementById('searchBtn'),
         searchResults: document.getElementById('searchResults'),
-        resultsList: document.getElementById('resultsList')
+        resultsList: document.getElementById('resultsList'),
+        searchTypeSelect: document.getElementById('searchTypeSelect'), // 新增：搜索类型选择器
+        songSearchResults: document.getElementById('songSearchResults'), // 新增：歌曲搜索结果容器
+        playlistSearchResults: document.getElementById('playlistSearchResults'), // 新增：歌单搜索结果容器
+        playlistResultsList: document.getElementById('playlistResultsList'), // 新增：歌单搜索结果列表
+        searchPanel: document.getElementById('searchPanel'), // 搜索面板
+        closeSearchBtn: document.getElementById('closeSearchBtn'), // 关闭搜索面板按钮
+        performSearchBtn: document.getElementById('performSearchBtn') // 执行搜索按钮
     };
     
     /**
@@ -57,7 +71,10 @@ document.addEventListener('DOMContentLoaded', function () {
         songTotalTime: 0,
         isDragging: false,
         searchResults: [],
-        allSongs: []
+        allSongs: [],
+        allPlaylists: [], // 新增：所有歌单
+        playlistVisible: false, // 新增：控制播放列表面板显示状态
+        searchPanelVisible: false // 控制搜索面板显示状态
     };
     
     /**
@@ -169,10 +186,13 @@ document.addEventListener('DOMContentLoaded', function () {
             this.setupEventListeners();
             this.setupPlayModeButton();
             this.setupTabNavigation();
-            this.setupSearchFunction();  // 修改搜索功能初始化
+            this.setupSearchFunction();
+            this.setupPlaylistPanel(); // 添加播放列表面板初始化
+            this.setupSearchPanel(); // 添加搜索面板初始化
             this.requestInitialState();
-            this.loadPlaylists(); // 添加加载歌单的调用
-            this.loadAllSongs();  // 加载所有歌曲
+            this.loadPlaylists();
+            this.loadAllSongs();
+            // this.loadAllPlaylists(); // 新增：加载所有歌单
         },
         
         // 设置播放模式按钮
@@ -211,14 +231,6 @@ document.addEventListener('DOMContentLoaded', function () {
             chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 if (message.target === "popup" && message.action === "status_update") {
                     this.updatePlayerWithStatus(message);
-                }
-            });
-
-            // 添加搜索相关事件监听
-            UI.searchBtn.addEventListener('click', () => this.performSearch());
-            UI.searchInput.addEventListener('keypress', (e) => {
-                if (e.key === 'Enter') {
-                    this.performSearch();
                 }
             });
         },
@@ -296,6 +308,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     this.updatePlayerStaticStatus();
                     State.songTotalTime = (State.currentSongInfo.endTime || 0) - (State.currentSongInfo.startTime || 0);
                     UI.totalTimeDisplay.textContent = secondsToTime(State.songTotalTime);
+                    
+                    // 如果播放列表面板可见，更新播放列表高亮
+                    if (State.playlistVisible) {
+                        this.renderCurrentPlaylist();
+                    }
                 }
             });
             
@@ -653,8 +670,355 @@ document.addEventListener('DOMContentLoaded', function () {
 
         // 设置搜索功能
         setupSearchFunction() {
-            // 简化搜索功能设置，移除搜索类型相关代码
+            // 监听搜索类型改变
+            UI.searchTypeSelect.addEventListener('change', () => {
+                const searchType = UI.searchTypeSelect.value;
+                
+                // 更新搜索提示文字
+                if (searchType === 'song') {
+                    UI.searchInput.placeholder = '搜索歌曲名或歌手...';
+                } else {
+                    UI.searchInput.placeholder = '搜索歌单名称...';
+                }
+                
+                // 如果有已显示的搜索结果，切换显示相应类型的结果
+                if (UI.searchResults.classList.contains('active')) {
+                    this.switchSearchResultsView(searchType);
+                }
+            });
+            
             Logger.info("搜索功能已设置");
+        },
+        
+        // 切换搜索结果视图类型（歌曲或歌单）
+        switchSearchResultsView(searchType) {
+            // 根据搜索类型切换显示相应的结果容器
+            if (searchType === 'song') {
+                // 显示歌曲搜索结果，隐藏歌单搜索结果
+                UI.songSearchResults.style.display = 'block';
+                UI.playlistSearchResults.style.display = 'none';
+                Logger.info("切换到歌曲搜索结果视图");
+            } else {
+                // 显示歌单搜索结果，隐藏歌曲搜索结果
+                UI.songSearchResults.style.display = 'none';
+                UI.playlistSearchResults.style.display = 'block';
+                Logger.info("切换到歌单搜索结果视图");
+            }
+        },
+        
+        // 设置搜索面板
+        setupSearchPanel() {
+            // 绑定搜索按钮点击事件
+            UI.searchBtn.addEventListener('click', () => this.toggleSearchPanel());
+            
+            // 绑定关闭搜索面板按钮点击事件
+            UI.closeSearchBtn.addEventListener('click', () => this.hideSearchPanel());
+            
+            // 执行搜索按钮事件
+            UI.performSearchBtn.addEventListener('click', () => this.performSearch());
+            
+            // 搜索输入框回车事件
+            UI.searchInput.addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') {
+                    this.performSearch();
+                }
+            });
+            
+            Logger.info("搜索面板已设置");
+        },
+        
+        // 切换搜索面板显示/隐藏
+        toggleSearchPanel() {
+            if (State.searchPanelVisible) {
+                this.hideSearchPanel();
+            } else {
+                this.showSearchPanel();
+            }
+        },
+        
+        // 显示搜索面板
+        showSearchPanel() {
+            // 如果播放列表面板可见，先隐藏它
+            if (State.playlistVisible) {
+                this.hidePlaylistPanel();
+            }
+            
+            // 显示搜索面板
+            UI.searchPanel.classList.add('active');
+            State.searchPanelVisible = true;
+            
+            // 聚焦到搜索输入框
+            setTimeout(() => UI.searchInput.focus(), 300);
+        },
+        
+        // 隐藏搜索面板
+        hideSearchPanel() {
+            UI.searchPanel.classList.remove('active');
+            State.searchPanelVisible = false;
+        },
+        
+        // 执行搜索
+        performSearch() {
+            const searchText = UI.searchInput.value.trim();
+            const searchType = UI.searchTypeSelect.value; // 获取搜索类型
+            
+            if (!searchText) {
+                // 清空搜索结果
+                UI.searchResults.classList.remove('active');
+                UI.resultsList.innerHTML = '';
+                UI.playlistResultsList.innerHTML = '';
+                return;
+            }
+            
+            // 根据选择的类型执行不同的搜索
+            if (searchType === 'song') {
+                this.searchSongs(searchText);
+            } else {
+                this.searchPlaylists(searchText);
+            }
+        },
+        
+        // 搜索歌曲
+        searchSongs(searchText) {
+            chrome.runtime.sendMessage({ action: "getAllSongs" }, response => {
+                if (response && response.success) {
+                    this.filterAndDisplaySongResults(response.songs, searchText);
+                } else {
+                    Logger.error(`获取所有歌曲失败: ${response ? response.error : '未知错误'}`);
+                    ErrorHandler.showErrorToast('获取歌曲数据失败');
+                }
+            });
+        },
+        
+        // 搜索歌单
+        searchPlaylists(searchText) {
+            chrome.runtime.sendMessage({ action: "getAllPlaylists" }, response => {
+                if (response && response.success) {
+                    this.filterAndDisplayPlaylistResults(response.playlists, searchText);
+                } else {
+                    Logger.error(`获取所有歌单失败: ${response ? response.error : '未知错误'}`);
+                    ErrorHandler.showErrorToast('获取歌单数据失败');
+                }
+            });
+        },
+        
+        // 过滤并显示歌曲搜索结果
+        filterAndDisplaySongResults(songs, searchText) {
+            // 转换为小写以进行不区分大小写的搜索
+            const searchLower = searchText.toLowerCase();
+            
+            // 过滤匹配的歌曲
+            const results = songs.filter(song => 
+                (song.songName && song.songName.toLowerCase().includes(searchLower)) || 
+                (song.singer && song.singer.toLowerCase().includes(searchLower))
+            );
+            
+            // 更新结果状态
+            State.searchResults = results;
+            
+            // 显示结果
+            this.renderSongSearchResults(results);
+            
+            // 确保切换到歌曲结果视图
+            this.switchSearchResultsView('song');
+            
+            // 显示搜索结果容器
+            UI.searchResults.classList.add('active');
+        },
+        
+        // 过滤并显示歌单搜索结果
+        filterAndDisplayPlaylistResults(playlists, searchText) {
+            // 转换为小写以进行不区分大小写的搜索
+            const searchLower = searchText.toLowerCase();
+            
+            // 过滤匹配的歌单
+            const results = playlists.filter(playlist => 
+                playlist.playlistName && playlist.playlistName.toLowerCase().includes(searchLower)
+            );
+            
+            // 显示歌单结果
+            this.renderPlaylistSearchResults(results);
+            
+            // 确保切换到歌单结果视图
+            this.switchSearchResultsView('playlist');
+            
+            // 显示搜索结果容器
+            UI.searchResults.classList.add('active');
+        },
+        
+        // 渲染歌曲搜索结果
+        renderSongSearchResults(results) {
+            UI.resultsList.innerHTML = '';
+            
+            if (results.length === 0) {
+                UI.resultsList.innerHTML = '<div class="no-results">没有找到匹配的歌曲</div>';
+                return;
+            }
+            
+            results.forEach(song => {
+                const resultItem = document.createElement('div');
+                resultItem.className = 'result-item';
+                
+                resultItem.innerHTML = `
+                    <div class="result-song" title="${song.songName || '未命名'}">${truncateText(song.songName || '未命名', 25)}</div>
+                    <div class="result-singer" title="${song.singer || '未知歌手'}">${truncateText(song.singer || '未知歌手', 15)}</div>
+                    <div class="result-actions">
+                        <button class="result-btn play-btn" title="播放"><i class="fa-solid fa-play"></i></button>
+                        <button class="result-btn add-btn" title="添加到当前播放列表"><i class="fa-solid fa-plus"></i></button>
+                    </div>
+                `;
+                
+                // 添加播放按钮事件
+                const playBtn = resultItem.querySelector('.play-btn');
+                playBtn.addEventListener('click', () => {
+                    this.playSongFromSearch(song);
+                });
+                
+                // 添加到当前播放列表
+                const addBtn = resultItem.querySelector('.add-btn');
+                addBtn.addEventListener('click', () => {
+                    this.addToCurrentPlaylist(song);
+                });
+                
+                UI.resultsList.appendChild(resultItem);
+            });
+        },
+        
+        // 播放搜索结果中的歌曲
+        playSongFromSearch(song) {
+            if (!song || !song.songId) {
+                ErrorHandler.showErrorToast('无效的歌曲数据');
+                return;
+            }
+            
+            Logger.info(`从搜索结果播放歌曲: ${song.songName} (ID: ${song.songId})`);
+            
+            chrome.runtime.sendMessage({
+                action: "playSong",
+                songId: song.songId
+            }, response => {
+                if (response && response.success) {
+                    // 更新界面
+                    this.updatePages();
+                    ErrorHandler.showSuccessToast(`正在播放: ${song.songName}`);
+                } else {
+                    ErrorHandler.showErrorToast(`播放失败: ${response ? response.error : '未知错误'}`);
+                }
+            });
+        },
+        
+        // 添加歌曲到当前播放列表
+        addToCurrentPlaylist(song) {
+            if (!song || !song.songId) {
+                ErrorHandler.showErrorToast('无效的歌曲数据');
+                return;
+            }
+            
+            Logger.info(`添加歌曲到当前播放列表: ${song.songName} (ID: ${song.songId})`);
+            
+            chrome.runtime.sendMessage({
+                action: "addToCurrentPlaylist",
+                songInfo: song
+            }, response => {
+                if (response && response.success) {
+                    ErrorHandler.showSuccessToast(`已添加到播放列表: ${song.songName}`);
+                    
+                    // 如果播放列表面板当前可见，则刷新列表
+                    if (State.playlistVisible) {
+                        this.loadCurrentPlaylist();
+                    }
+                } else {
+                    ErrorHandler.showErrorToast(`添加失败: ${response ? response.error : '未知错误'}`);
+                }
+            });
+        },
+        
+        // 渲染歌单搜索结果
+        renderPlaylistSearchResults(results) {
+            UI.playlistResultsList.innerHTML = '';
+            
+            if (results.length === 0) {
+                UI.playlistResultsList.innerHTML = '<div class="no-results">没有找到匹配的歌单</div>';
+                return;
+            }
+            
+            // 获取每个歌单的歌曲数量
+            results.forEach(playlist => {
+                // 创建歌单结果项
+                const resultItem = document.createElement('div');
+                resultItem.className = 'playlist-result-item';
+                
+                // 先添加基本信息
+                resultItem.innerHTML = `
+                    <div class="playlist-name" title="${playlist.playlistName || '未命名'}">${truncateText(playlist.playlistName || '未命名', 25)}</div>
+                    <div class="song-count">加载中...</div>
+                    <div class="playlist-actions">
+                        <button class="result-btn play-btn" title="播放歌单"><i class="fa-solid fa-play"></i></button>
+                        <button class="result-btn view-btn" title="查看歌单"><i class="fa-solid fa-list"></i></button>
+                    </div>
+                `;
+                
+                // 添加到结果列表
+                UI.playlistResultsList.appendChild(resultItem);
+                
+                // 获取歌单中的歌曲数量
+                chrome.runtime.sendMessage({
+                    action: "getSongsByPlaylistId",
+                    playlistId: playlist.playlistId
+                }, response => {
+                    const songCountElement = resultItem.querySelector('.song-count');
+                    
+                    if (response && response.success) {
+                        songCountElement.textContent = `${response.songs.length} 首歌曲`;
+                        
+                        // 添加播放按钮事件
+                        const playBtn = resultItem.querySelector('.play-btn');
+                        playBtn.addEventListener('click', () => {
+                            this.playPlaylist(playlist.playlistId, response.songs);
+                        });
+                        
+                        // 添加查看按钮事件 (切换到歌单选项卡并显示该歌单)
+                        const viewBtn = resultItem.querySelector('.view-btn');
+                        viewBtn.addEventListener('click', () => {
+                            this.viewPlaylist(playlist.playlistId);
+                        });
+                    } else {
+                        songCountElement.textContent = '加载失败';
+                    }
+                });
+            });
+        },
+        
+        // 播放歌单
+        playPlaylist(playlistId, songs) {
+            if (!songs || songs.length === 0) {
+                ErrorHandler.showErrorToast('歌单为空，无法播放');
+                return;
+            }
+            
+            // 设置当前播放列表
+            chrome.runtime.sendMessage({
+                action: "setCurrentPlaylist",
+                playlistId: playlistId
+            }, response => {
+                if (response && response.success) {
+                    // 播放第一首歌
+                    this.playSongFromSearch(songs[0]);
+                    ErrorHandler.showSuccessToast(`正在播放歌单: ${songs.length} 首歌曲`);
+                } else {
+                    ErrorHandler.showErrorToast('设置播放列表失败');
+                }
+            });
+        },
+        
+        // 查看歌单
+        viewPlaylist(playlistId) {
+            // 切换到歌单选项卡
+            this.switchTab('playlist-tab');
+            
+            // TODO: 实现歌单详情展示页面
+            // 这部分功能需要在歌单选项卡中添加代码，这里先用提示代替
+            ErrorHandler.showSuccessToast('歌单详情功能即将上线');
         },
         
         // 加载所有歌曲
@@ -669,121 +1033,164 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         },
         
-        // 执行搜索
-        performSearch() {
-            const searchText = UI.searchInput.value.trim();
+        // 设置播放列表面板
+        setupPlaylistPanel() {
+            // 绑定播放列表按钮点击事件
+            UI.playlistBtn.addEventListener('click', () => this.togglePlaylistPanel());
             
-            if (!searchText) {
-                // 清空搜索结果
-                UI.searchResults.classList.remove('active');
-                UI.resultsList.innerHTML = '';
-                return;
-            }
+            // 绑定关闭按钮点击事件
+            UI.closePlaylistBtn.addEventListener('click', () => this.hidePlaylistPanel());
             
-            // 搜索所有歌曲
-            chrome.runtime.sendMessage({ action: "getAllSongs" }, response => {
+            // 初始载入播放列表
+            this.loadCurrentPlaylist();
+        },
+        
+        // 加载当前播放列表
+        loadCurrentPlaylist() {
+            chrome.runtime.sendMessage({ action: "getCurrentPlaylist" }, response => {
                 if (response && response.success) {
-                    this.filterAndDisplayResults(response.songs, searchText);
+                    // 更新当前播放列表状态
+                    State.currentPlaylist = response.playlist;
+                    
+                    // 渲染播放列表
+                    this.renderCurrentPlaylist();
+                    
+                    Logger.info(`已加载播放列表，共${State.currentPlaylist.length}首歌曲`);
                 } else {
-                    Logger.error(`获取所有歌曲失败: ${response ? response.error : '未知错误'}`);
-                    ErrorHandler.showErrorToast('获取歌曲数据失败');
+                    Logger.error(`加载当前播放列表失败: ${response ? response.error : '未知错误'}`);
+                    State.currentPlaylist = [];
+                    this.renderCurrentPlaylist();
                 }
             });
         },
         
-        // 过滤并显示搜索结果
-        filterAndDisplayResults(songs, searchText) {
-            // 转换为小写以进行不区分大小写的搜索
-            const searchLower = searchText.toLowerCase();
-            
-            // 过滤匹配的歌曲
-            const results = songs.filter(song => 
-                (song.songName && song.songName.toLowerCase().includes(searchLower)) || 
-                (song.singer && song.singer.toLowerCase().includes(searchLower))
-            );
-            
-            // 更新结果状态
-            State.searchResults = results;
-            
-            // 显示结果
-            this.renderSearchResults(results);
+        // 切换播放列表面板显示/隐藏
+        togglePlaylistPanel() {
+            if (State.playlistVisible) {
+                this.hidePlaylistPanel();
+            } else {
+                this.showPlaylistPanel();
+            }
         },
         
-        // 渲染搜索结果
-        renderSearchResults(results) {
-            UI.resultsList.innerHTML = '';
+        // 显示播放列表面板
+        showPlaylistPanel() {
+            // 如果搜索面板可见，先隐藏它
+            if (State.searchPanelVisible) {
+                this.hideSearchPanel();
+            }
             
-            if (results.length === 0) {
-                UI.resultsList.innerHTML = '<div class="no-results">没有找到匹配的歌曲</div>';
-                UI.searchResults.classList.add('active');
+            // 刷新播放列表数据
+            this.loadCurrentPlaylist();
+            
+            // 显示面板
+            UI.currentPlaylistPanel.classList.add('active');
+            State.playlistVisible = true;
+        },
+        
+        // 隐藏播放列表面板
+        hidePlaylistPanel() {
+            UI.currentPlaylistPanel.classList.remove('active');
+            State.playlistVisible = false;
+        },
+        
+        // 渲染当前播放列表
+        renderCurrentPlaylist() {
+            // 清空现有列表
+            UI.currentPlaylistItems.innerHTML = '';
+            
+            // 判断播放列表是否为空
+            if (!State.currentPlaylist || State.currentPlaylist.length === 0) {
+                UI.playlistEmptyMsg.style.display = 'block';
                 return;
             }
             
-            results.forEach(song => {
-                const resultItem = document.createElement('div');
-                resultItem.className = 'result-item';
+            // 隐藏空列表提示
+            UI.playlistEmptyMsg.style.display = 'none';
+            
+            // 获取当前播放歌曲ID
+            const currentSongId = State.currentSongInfo ? State.currentSongInfo.songId : null;
+            
+            // 添加播放列表项
+            State.currentPlaylist.forEach((song, index) => {
+                const listItem = document.createElement('li');
+                listItem.className = 'playlist-item';
                 
-                resultItem.innerHTML = `
-                    <div class="result-song" title="${song.songName || '未命名'}">${truncateText(song.songName || '未命名', 25)}</div>
-                    <div class="result-singer" title="${song.singer || '未知歌手'}">${truncateText(song.singer || '未知歌手', 15)}</div>
-                    <div class="result-actions">
-                        <button class="result-btn play-btn" title="播放"><i class="fa-solid fa-play"></i></button>
-                        <button class="result-btn add-btn" title="添加到当前歌单"><i class="fa-solid fa-plus"></i></button>
+                // 如果是当前播放的歌曲，添加active类
+                if (song.songId === currentSongId) {
+                    listItem.classList.add('active');
+                }
+                
+                // 设置播放列表项内容
+                listItem.innerHTML = `
+                    <div class="playlist-item-number">${index + 1}</div>
+                    <div class="playlist-item-song" title="${song.songName || '未命名'}">${song.songName || '未命名'}</div>
+                    <div class="playlist-item-singer" title="${song.singer || '未知歌手'}">${song.singer || '未知歌手'}</div>
+                    <div class="playlist-item-actions">
+                        <button class="playlist-item-btn play" title="播放"><i class="fa-solid fa-play"></i></button>
+                        <button class="playlist-item-btn remove" title="从播放列表中移除"><i class="fa-solid fa-times"></i></button>
                     </div>
                 `;
                 
                 // 添加播放按钮事件
-                const playBtn = resultItem.querySelector('.play-btn');
+                const playBtn = listItem.querySelector('.play');
                 playBtn.addEventListener('click', () => {
-                    this.playSongFromSearch(song);
+                    this.playSongFromPlaylist(song.songId);
                 });
                 
-                // 添加加入歌单按钮事件
-                const addBtn = resultItem.querySelector('.add-btn');
-                addBtn.addEventListener('click', () => {
-                    this.addToPlaylist(song);
+                // 添加移除按钮事件
+                const removeBtn = listItem.querySelector('.remove');
+                removeBtn.addEventListener('click', () => {
+                    this.removeFromPlaylist(song.songId, index);
                 });
                 
-                UI.resultsList.appendChild(resultItem);
+                // 添加双击播放事件
+                listItem.addEventListener('dblclick', () => {
+                    this.playSongFromPlaylist(song.songId);
+                });
+                
+                UI.currentPlaylistItems.appendChild(listItem);
             });
-            
-            UI.searchResults.classList.add('active');
         },
         
-        // 从搜索结果中播放歌曲
-        playSongFromSearch(song) {
+        // 从播放列表中播放歌曲
+        playSongFromPlaylist(songId) {
             chrome.runtime.sendMessage({
                 action: "playSong",
-                songId: song.songId
+                songId: songId
             }, response => {
-                const error = ErrorHandler.handleResponseError(response, "播放失败");
-                
-                if (!error) {
-                    ErrorHandler.showSuccessToast(`正在播放: ${song.songName}`);
-                    // 刷新播放器状态
+                if (response && response.success) {
+                    Logger.info(`从播放列表播放歌曲: ${songId}`);
+                    // 更新界面
                     this.updatePages();
+                    
+                    // 保持播放列表可见
+                    this.renderCurrentPlaylist();
                 } else {
-                    ErrorHandler.showErrorToast(error);
+                    ErrorHandler.showErrorToast(`播放失败: ${response ? response.error : '未知错误'}`);
                 }
             });
         },
         
-        // 添加歌曲到当前播放列表
-        addToPlaylist(song) {
-            // 获取当前选定的歌单ID
-            const playlistId = parseInt(UI.playlistSelect.value, 10);
-            
+        // 从播放列表中移除歌曲
+        removeFromPlaylist(songId, index) {
             chrome.runtime.sendMessage({
-                action: "addSongToPlaylist",
-                songId: song.songId,
-                playlistId: playlistId
+                action: "removeFromPlaylist",
+                songId: songId,
+                index: index
             }, response => {
-                const error = ErrorHandler.handleResponseError(response, "添加到歌单失败");
-                
-                if (!error) {
-                    ErrorHandler.showSuccessToast(`已添加到歌单: ${song.songName}`);
+                if (response && response.success) {
+                    Logger.info(`从播放列表移除歌曲: ${songId}`);
+                    
+                    // 更新本地状态
+                    State.currentPlaylist = State.currentPlaylist.filter(song => song.songId !== songId);
+                    
+                    // 重新渲染播放列表
+                    this.renderCurrentPlaylist();
+                    
+                    ErrorHandler.showSuccessToast("已从播放列表中移除");
                 } else {
-                    ErrorHandler.showErrorToast(error);
+                    ErrorHandler.showErrorToast(`移除失败: ${response ? response.error : '未知错误'}`);
                 }
             });
         }

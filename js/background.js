@@ -665,5 +665,93 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   
+  // 设置当前播放列表
+  if (message.action === "setCurrentPlaylist") {
+    getSongsByPlaylistId(message.playlistId)
+      .then(songs => {
+        PlayerState.player.currentPlaylist = songs;
+        sendResponse({ success: true });
+      })
+      .catch(error => {
+        Logger.error(`设置当前播放列表失败: ${error.message}`);
+        sendResponse({ success: false, error: error.message });
+      });
+    return true;
+  }
+  
+  // 获取当前播放列表
+  if (message.action === "getCurrentPlaylist") {
+    sendResponse({ 
+      success: true, 
+      playlist: PlayerState.player.currentPlaylist 
+    });
+    return false;
+  }
+  
+  // 从播放列表中移除歌曲
+  if (message.action === "removeFromPlaylist") {
+    const songId = message.songId;
+    const index = message.index;
+    
+    // 检查索引是否有效
+    if (index >= 0 && index < PlayerState.player.currentPlaylist.length) {
+      // 移除指定位置的歌曲
+      PlayerState.player.currentPlaylist.splice(index, 1);
+      
+      // 如果移除的是当前播放的歌曲之前的歌曲，需要更新当前索引
+      if (index < PlayerState.player.currentSongIndex) {
+        PlayerState.player.currentSongIndex--;
+      }
+      
+      // 如果移除后播放列表为空
+      if (PlayerState.player.currentPlaylist.length === 0) {
+        PlayerState.player.currentSongIndex = -1;
+      }
+      
+      // 如果当前索引超出范围，重置
+      if (PlayerState.player.currentSongIndex >= PlayerState.player.currentPlaylist.length) {
+        PlayerState.player.currentSongIndex = PlayerState.player.currentPlaylist.length > 0 ? 0 : -1;
+      }
+      
+      Logger.info(`从播放列表移除歌曲 ID: ${songId}, 索引: ${index}`);
+      sendResponse({ success: true });
+    } else {
+      Logger.error(`从播放列表移除歌曲失败: 无效的索引 ${index}`);
+      sendResponse({ success: false, error: "无效的索引" });
+    }
+    return false;
+  }
+  
+  // 添加歌曲到当前播放列表
+  if (message.action === "addToCurrentPlaylist") {
+    try {
+      const songInfo = message.songInfo;
+      
+      if (!songInfo || !songInfo.songId) {
+        sendResponse({ success: false, error: "无效的歌曲数据" });
+        return false;
+      }
+      
+      // 检查是否已存在于播放列表中，避免重复添加
+      const exists = PlayerState.player.currentPlaylist.some(song => song.songId === songInfo.songId);
+      
+      if (exists) {
+        Logger.info(`歌曲(ID:${songInfo.songId})已在播放列表中，无需重复添加`);
+        sendResponse({ success: true, message: "歌曲已在播放列表中" });
+        return false;
+      }
+      
+      // 添加到当前播放列表
+      PlayerState.player.currentPlaylist.push(songInfo);
+      
+      Logger.info(`成功添加歌曲到播放列表: ${songInfo.songName} (ID: ${songInfo.songId})`);
+      sendResponse({ success: true });
+    } catch (error) {
+      Logger.error(`添加歌曲到当前播放列表失败: ${error.message}`);
+      sendResponse({ success: false, error: error.message });
+    }
+    return false;
+  }
+  
   return false;
 });
