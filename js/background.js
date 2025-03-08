@@ -457,6 +457,9 @@ chrome.runtime.onInstalled.addListener(() => {
     getAllPlaylistSongs()
   ]).then(([songs, playlists, playlistSongs]) => {
     Logger.info(`数据库状态: ${songs.length} 歌曲, ${playlists.length} 歌单`);
+    
+    // 添加默认歌单
+    createDefaultPlaylists();
   }).catch(error => {
     Logger.error(`数据库查询失败: ${error.message}`);
   });
@@ -468,6 +471,30 @@ chrome.runtime.onInstalled.addListener(() => {
     });
   }, 1000); // 延迟1秒，确保其他组件已初始化
 });
+
+/**
+ * 创建默认歌单
+ */
+async function createDefaultPlaylists() {
+  try {
+    // 检查"我喜欢的音乐"歌单是否已存在
+    const favoritePlaylist = await getPlaylistByName("我喜欢的音乐");
+    
+    // 如果不存在，则创建
+    if (!favoritePlaylist) {
+      const favoriteId = await addPlaylist({
+        playlistName: "我喜欢的音乐",
+        createTime: new Date().toISOString(),
+        description: "我的收藏歌曲"
+      });
+      Logger.info(`成功创建默认歌单"我喜欢的音乐", ID: ${favoriteId}`);
+    }
+    
+    // 还可以添加更多默认歌单，例如"推荐歌曲"等
+  } catch (error) {
+    Logger.error(`创建默认歌单失败: ${error.message}`);
+  }
+}
 
 // 消息处理
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -534,7 +561,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   
   if (message.action === "getAllPlaylists") {
     getAllPlaylists()
-      .then(playlists => sendResponse({ success: true, data: playlists }))
+      .then(playlists => sendResponse({ success: true, playlists: playlists }))
       .catch(error => sendResponse({ success: false, error: error.message }));
     return true;
   }

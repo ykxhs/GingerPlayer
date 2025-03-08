@@ -101,46 +101,11 @@
           </div>
         </div>
       </div>
-
-      <!-- 歌单选项卡 -->
-      <div id="playlist-tab" class="tab-pane">
-        <div class="playlist-section">
-          <h3>我的歌单</h3>
-          <div class="playlist-selector">
-            <div class="playlist-selector-row">
-              <div class="search-wrapper">
-                <i class="fa-solid fa-search search-icon"></i>
-                <input type="text" id="playlistSearch" placeholder="搜索歌曲...">
-              </div>
-              <select id="playlistSelect">
-                <!-- 选项将通过 JavaScript 动态添加 -->
-              </select>
-            </div>
-          </div>
-          
-          <div class="song-table-container">
-            <table id="songDisplay" class="song-display">
-              <thead>
-                <tr>
-                  <th class="col-song">歌曲名</th>
-                  <th class="col-artist">歌手</th>
-                  <th class="col-duration">时长</th>
-                  <th class="col-status">状态</th>
-                  <th class="col-actions">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <!-- 歌曲行会通过 JavaScript 动态添加 -->
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
+      
 
   <!-- 引入工具函数模块 -->
   <script src="js/utils.js"></script>
+  <script src="js/api.js"></script>
   <script src="js/popup.js"></script>
 </body>
 

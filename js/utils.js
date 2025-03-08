@@ -45,11 +45,8 @@ function formatLongDuration(seconds) {
     const minutes = Math.floor(seconds / 60);
     seconds %= 60;
     
-    if (hours > 0) {
-        return `${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-    } else {
-        return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-    }
+    // 始终返回包含小时的格式，确保函数名称与其行为一致
+    return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
 }
 
 /**

@@ -29,7 +29,7 @@ function createDB() {
         // 创建歌单存储
         if (!db.objectStoreNames.contains("playlists")) {
             const playlistsStore = db.createObjectStore("playlists", { keyPath: "playlistId", autoIncrement: true });
-            playlistsStore.createIndex("playlistName", "playlistName", { unique: false });
+            playlistsStore.createIndex("playlistName", "playlistName", { unique: true });
         }
         
         // 创建歌单歌曲关联存储
@@ -218,6 +218,29 @@ function getPlaylistById(playlistId) {
 }
 
 /**
+ * 根据歌单名称查询歌单
+ * @param {string} playlistName - 歌单名称
+ * @returns {Promise<Object|null>} 歌单信息对象，如果不存在则返回null
+ */
+function getPlaylistByName(playlistName) {
+    return new Promise((resolve, reject) => {
+        openDatabase(dbName, dbVersion).then(db => {
+            const transaction = db.transaction(['playlists'], 'readonly');
+            const store = transaction.objectStore('playlists');
+            const index = store.index('playlistName');
+
+            const request = index.get(playlistName);
+            request.onsuccess = () => {
+                resolve(request.result || null);
+            };
+            request.onerror = (event) => reject(event.target.error);
+            
+            transaction.oncomplete = () => db.close();
+        }).catch(reject);
+    });
+}
+
+/**
  * 根据ID获取歌曲
  * @param {number} songId - 歌曲ID
  * @returns {Promise<Object>} 歌曲信息对象
@@ -263,7 +286,6 @@ function getSongsByPlaylistId(playlistId) {
                     reject('找不到该歌单');
                     return;
                 }
-
                 // 获取与播放列表相关的歌曲
                 const index = playlistSongStore.index('playlistId_index');
                 const request = index.openCursor(IDBKeyRange.only(playlistId));

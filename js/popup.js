@@ -23,11 +23,7 @@ document.addEventListener('DOMContentLoaded', function () {
         endTimeInput: document.getElementById('endTime'),
         singerInput: document.getElementById('singer'),
         songNameInput: document.getElementById('songName'),
-        
-        // 歌单相关
-        playlistSelect: document.getElementById('playlistSelect'),
-        playlistSearch: document.getElementById('playlistSearch'),
-        songDisplay: document.getElementById('songDisplay'),
+        playlistSelect: document.getElementById('playlistSelect'), // 添加歌单选择器
         
         // 播放控制
         playBtn: document.getElementById('playBtn'),
@@ -38,6 +34,10 @@ document.addEventListener('DOMContentLoaded', function () {
         currentTimeDisplay: document.getElementById('currentTime'),
         totalTimeDisplay: document.getElementById('totalTime'),
         volumeSlider: document.getElementById('volumeSlider'),
+        
+        // 选项卡导航
+        tabButtons: document.querySelectorAll('.tab-btn'),
+        tabPanes: document.querySelectorAll('.tab-pane')
     };
     
     /**
@@ -49,8 +49,7 @@ document.addEventListener('DOMContentLoaded', function () {
         updateTimer: null,
         videoData: null,
         songTotalTime: 0,
-        isDragging: false,
-        searchQuery: ''
+        isDragging: false
     };
     
     /**
@@ -161,7 +160,9 @@ document.addEventListener('DOMContentLoaded', function () {
         init() {
             this.setupEventListeners();
             this.setupPlayModeButton();
+            this.setupTabNavigation();
             this.requestInitialState();
+            this.loadPlaylists(); // 添加加载歌单的调用
         },
         
         // 设置播放模式按钮
@@ -196,19 +197,51 @@ document.addEventListener('DOMContentLoaded', function () {
             // 保存歌曲按钮
             UI.saveSongBtn.addEventListener('click', () => this.saveSong());
             
-            // 歌单选择器
-            UI.playlistSelect.addEventListener('change', () => {
-                const selectedPlaylistId = parseInt(UI.playlistSelect.value, 10);
-                this.loadSongsFromPlaylist(selectedPlaylistId);
-            });
-            
-            // 搜索功能
-            UI.playlistSearch.addEventListener('input', e => this.searchSongs(e.target.value));
-            
             // 监听后台状态更新
             chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 if (message.target === "popup" && message.action === "status_update") {
                     this.updatePlayerWithStatus(message);
+                }
+            });
+        },
+        
+        // 设置选项卡导航
+        setupTabNavigation() {
+            // 为所有的选项卡按钮添加点击事件
+            UI.tabButtons.forEach(button => {
+                button.addEventListener('click', () => {
+                    const tabId = button.getAttribute('data-tab');
+                    this.switchTab(tabId);
+                });
+            });
+            
+            // 初始化默认选项卡
+            const activeTab = document.querySelector('.tab-btn.active');
+            if (activeTab) {
+                const tabId = activeTab.getAttribute('data-tab');
+                this.switchTab(tabId);
+            }
+        },
+        
+        // 切换选项卡
+        switchTab(tabId) {
+            Logger.info(`切换到选项卡: ${tabId}`);
+            
+            // 更新按钮状态
+            UI.tabButtons.forEach(btn => {
+                if (btn.getAttribute('data-tab') === tabId) {
+                    btn.classList.add('active');
+                } else {
+                    btn.classList.remove('active');
+                }
+            });
+            
+            // 更新内容区域
+            UI.tabPanes.forEach(pane => {
+                if (pane.id === tabId) {
+                    pane.classList.add('active');
+                } else {
+                    pane.classList.remove('active');
                 }
             });
         },
@@ -244,19 +277,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     this.updatePlayerDynamicStatus();
                     this.updatePlayerStaticStatus();
                     State.songTotalTime = (State.currentSongInfo.endTime || 0) - (State.currentSongInfo.startTime || 0);
-                    UI.totalTimeDisplay.textContent = Utils.secondsToTime(State.songTotalTime);
-                }
-            });
-            
-            // 获取所有歌单并初始化界面
-            chrome.runtime.sendMessage({ action: "getAllPlaylists" }, response => {
-                if (response.success && response.data.length > 0) {
-                    const playlists = response.data;
-                    this.populatePlaylists(playlists);
-                    // 默认渲染第一个歌单
-                    this.loadSongsFromPlaylist(playlists[0].playlistId);
-                } else {
-                    Logger.error('获取歌单失败:' + (response.error || '没有可用歌单'));
+                    UI.totalTimeDisplay.textContent = secondsToTime(State.songTotalTime);
                 }
             });
             
@@ -369,7 +390,7 @@ document.addEventListener('DOMContentLoaded', function () {
             // 更新进度条显示
             const percentage = (seekTime / State.songTotalTime) * 100;
             UI.progressBar.style.width = `${percentage}%`;
-            UI.currentTimeDisplay.textContent = Utils.secondsToTime(seekTime);
+            UI.currentTimeDisplay.textContent = secondsToTime(seekTime);
         },
         
         // 切换播放模式
@@ -407,7 +428,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     playModeBtn.title = '播放模式：随机播放';
                     break;
                 case 'single':
-                    playModeBtn.innerHTML = '<i class="fa-solid fa-repeat-1"></i>';
+                    // 使用 "fa-rotate-right" 图标，并在其后添加数字 "1" 来表示单曲循环
+                    playModeBtn.innerHTML = '<i class="fa-solid fa-repeat"></i><span style="font-size: 8px; position: absolute;">1</span>';
                     playModeBtn.title = '播放模式：单曲循环';
                     break;
             }
@@ -423,7 +445,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     // 如果不在拖动中才更新进度条
                     if (!State.isDragging) {
                         UI.progressBar.style.width = `${percentage}%`;
-                        UI.currentTimeDisplay.textContent = Utils.secondsToTime(current);
+                        UI.currentTimeDisplay.textContent = secondsToTime(current);
                     }
                 }
             });
@@ -456,11 +478,11 @@ document.addEventListener('DOMContentLoaded', function () {
             // 更新进度条和时间显示
             if (status.duration) {
                 State.songTotalTime = status.duration;
-                UI.totalTimeDisplay.textContent = Utils.secondsToTime(State.songTotalTime);
+                UI.totalTimeDisplay.textContent = secondsToTime(State.songTotalTime);
                 
                 const percentage = (status.currentTime / State.songTotalTime) * 100;
                 UI.progressBar.style.width = `${percentage}%`;
-                UI.currentTimeDisplay.textContent = Utils.secondsToTime(status.currentTime);
+                UI.currentTimeDisplay.textContent = secondsToTime(status.currentTime);
             }
             
             // 更新播放/暂停按钮
@@ -480,27 +502,11 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         },
         
-        // 加载特定播放列表的歌曲
-        loadSongsFromPlaylist(playlistId) {
-            chrome.runtime.sendMessage({ 
-                action: "getSongsByPlaylistId", 
-                playlistId: playlistId 
-            }, response => {
-                if (response.success) {
-                    State.currentPlaylist = response.songs;
-                    this.updateSongDisplay(response.songs);
-                } else {
-                    Logger.error(`获取歌单中的歌曲失败: ${response.error || '未知错误'}`);
-                    this.updateSongDisplay([]);
-                }
-            });
-        },
-        
         // 获取并初始化视频信息
         async fetchVideoInfoAndInit(bvid) {
             try {
                 Logger.info(`正在获取视频信息: ${bvid}`);
-                State.videoData = await VideoAPI.fetchVideoInfo(bvid);
+                State.videoData = await BilibiliAPI.getVideoInfo(bvid);
                 
                 // 更新界面
                 UI.videoTitle.textContent = State.videoData.title;
@@ -509,10 +515,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 
                 Logger.info(`获取视频信息成功!`);
                 if (!UI.startTimeInput.value) {
-                    UI.startTimeInput.value = Utils.secondsToTime(0);
+                    UI.startTimeInput.value = secondsToTime(0);
                 }
                 if (!UI.endTimeInput.value) {
-                    UI.endTimeInput.value = Utils.secondsToTime(State.videoData.duration);
+                    UI.endTimeInput.value = secondsToTime(State.videoData.duration);
                 }
                 // 填充默认的歌曲名和歌手信息
                 if (!UI.songNameInput.value) {
@@ -539,8 +545,8 @@ document.addEventListener('DOMContentLoaded', function () {
             const playlistId = parseInt(UI.playlistSelect.value, 10);
             
             // 验证开始和结束时间
-            const startTime = Utils.timeToSeconds(UI.startTimeInput.value);
-            const endTime = Utils.timeToSeconds(UI.endTimeInput.value);
+            const startTime = timeToSeconds(UI.startTimeInput.value);
+            const endTime = timeToSeconds(UI.endTimeInput.value);
             
             if (isNaN(startTime) || isNaN(endTime)) {
                 ErrorHandler.showErrorToast("时间格式错误，请使用 mm:ss 格式");
@@ -553,7 +559,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             
             if (endTime > State.videoData.duration) {
-                ErrorHandler.showErrorToast(`结束时间不能超过视频总时长 ${Utils.secondsToTime(State.videoData.duration)}`);
+                ErrorHandler.showErrorToast(`结束时间不能超过视频总时长 ${secondsToTime(State.videoData.duration)}`);
                 return;
             }
             
@@ -576,16 +582,28 @@ document.addEventListener('DOMContentLoaded', function () {
                 
                 if (!error) {
                     ErrorHandler.showSuccessToast("歌曲已保存到歌单！");
-                    this.loadSongsFromPlaylist(playlistId);
                     
                     // 清空表单，为下一次添加做准备
                     if (!State.videoData) return;  // 确保有视频数据
-                    UI.startTimeInput.value = Utils.secondsToTime(0);
-                    UI.endTimeInput.value = Utils.secondsToTime(State.videoData.duration);
+                    UI.startTimeInput.value = secondsToTime(0);
+                    UI.endTimeInput.value = secondsToTime(State.videoData.duration);
                     UI.songNameInput.value = State.videoData.title;
                     UI.singerInput.value = State.videoData.owner.name;
                 } else {
                     ErrorHandler.showErrorToast(error);
+                }
+            });
+        },
+        
+        // 加载所有歌单
+        loadPlaylists() {
+            chrome.runtime.sendMessage({ action: "getAllPlaylists" }, response => {
+                if (response && response.success && response.playlists) {
+                    Logger.info(`成功加载${response.playlists.length}个歌单`);
+                    this.populatePlaylists(response.playlists);  // 确保调用此函数填充歌单下拉框
+                } else {
+                    Logger.error(`加载歌单失败: ${response ? response.error : '未知错误'}`);
+                    ErrorHandler.showErrorToast("无法加载歌单列表");
                 }
             });
         },
@@ -601,194 +619,21 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         },
         
-        // 更新歌曲显示列表
-        updateSongDisplay(songs) {
-            const tbody = UI.songDisplay.querySelector('tbody') || UI.songDisplay;
-            tbody.innerHTML = '';
-            
-            // 如果有搜索查询，过滤歌曲
-            if (State.searchQuery) {
-                const query = State.searchQuery.toLowerCase();
-                songs = songs.filter(song => 
-                    song.songName.toLowerCase().includes(query) ||
-                    song.singer.toLowerCase().includes(query)
-                );
-            }
-            
-            // 显示无歌曲提示
-            if (songs.length === 0) {
-                const row = document.createElement('tr');
-                row.innerHTML = '<td colspan="5" style="text-align:center;">' +
-                    (State.searchQuery ? '没有找到匹配的歌曲' : '歌单中没有歌曲') + 
-                    '</td>';
-                tbody.appendChild(row);
-                return;
-            }
-            
-            // 添加歌曲行
-            songs.forEach(song => {
-                const row = this.createSongRow(song);
-                tbody.appendChild(row);
-            });
-        },
-        
-        // 创建单个歌曲行
-        createSongRow(song) {
-            const row = document.createElement('tr');
-            const duration = Utils.secondsToTime((song.endTime || 0) - (song.startTime || 0));
-            
-            let statusText = '可播放';
-            if (song.songStatus === 2) statusText = '已下载';
-            else if (song.songStatus === 0) statusText = '不可用';
-            
-            row.innerHTML = `
-                <td title="${song.songName}">${song.songName}</td>
-                <td title="${song.singer}">${song.singer}</td>
-                <td>${duration}</td>
-                <td class="status">${statusText}</td>
-                <td>
-                    <div class="song-actions">
-                        <button class="action-btn play" title="播放" data-song-id="${song.songId}">
-                            <i class="fa-solid fa-play"></i>
-                        </button>
-                        <button class="action-btn delete" title="删除" data-song-id="${song.songId}">
-                            <i class="fa-solid fa-trash"></i>
-                        </button>
-                    </div>
-                </td>
-            `;
-            
-            // 为播放按钮添加点击事件
-            const playBtn = row.querySelector('.play');
-            playBtn.addEventListener('click', () => this.playSong(parseInt(playBtn.getAttribute('data-song-id'), 10)));
-            
-            // 为删除按钮添加点击事件
-            const deleteBtn = row.querySelector('.delete');
-            deleteBtn.addEventListener('click', () => this.deleteSong(parseInt(deleteBtn.getAttribute('data-song-id'), 10)));
-            
-            return row;
-        },
-        
-        // 播放歌曲
-        playSong(songId) {
+        // 加载特定播放列表的歌曲
+        loadSongsFromPlaylist(playlistId) {
             chrome.runtime.sendMessage({ 
-                action: "playSong", 
-                songId: songId,
-                currentTime: 0
+                action: "getSongsByPlaylistId", 
+                playlistId: playlistId 
             }, response => {
-                if (response && response.success) {
-                    Logger.info(`开始播放歌曲`);
-                    this.updatePages();
+                if (response.success) {
+                    State.currentPlaylist = response.songs;
                 } else {
-                    Logger.error(`播放歌曲失败: ${response ? response.error : '未知错误'}`);
+                    Logger.error(`获取歌单中的歌曲失败: ${response.error || '未知错误'}`);
                 }
             });
-        },
-        
-        // 删除歌曲
-        deleteSong(songId) {
-            if (!confirm('确定要删除这首歌曲吗？')) return;
-            
-            chrome.runtime.sendMessage({ 
-                action: "deleteSong", 
-                songId: songId 
-            }, response => {
-                if (response && response.success) {
-                    Logger.info(`歌曲已删除`);
-                    // 刷新当前歌单
-                    this.loadSongsFromPlaylist(parseInt(UI.playlistSelect.value, 10));
-                } else {
-                    Logger.error(`删除歌曲失败: ${response ? response.error : '未知错误'}`);
-                }
-            });
-        },
-        
-        // 搜索歌曲
-        searchSongs(query) {
-            State.searchQuery = query.trim();
-            this.updateSongDisplay(State.currentPlaylist);
         }
     };
-    
-    /**
-     * 视频API操作模块
-     */
-    const VideoAPI = {
-        // 获取视频信息
-        async fetchVideoInfo(bvid) {
-            return new Promise((resolve, reject) => {
-                chrome.runtime.sendMessage(
-                    { action: "getVideoInfo", bvid: bvid },
-                    response => {
-                        if (response && response.success) {
-                            resolve(response.data);
-                        } else {
-                            reject(new Error(response ? response.error : "获取视频信息失败"));
-                        }
-                    }
-                );
-            });
-        }
-    };
-    
-    /**
-     * 工具函数集
-     */
-    const Utils = {
-        // 时间格式转换为秒
-        timeToSeconds(timeStr) {
-            if (!timeStr) return 0;
-            
-            const parts = timeStr.split(':');
-            if (parts.length === 2) {
-                return parseInt(parts[0]) * 60 + parseFloat(parts[1]);
-            } else if (parts.length === 3) {
-                return parseInt(parts[0]) * 3600 + parseInt(parts[1]) * 60 + parseFloat(parts[2]);
-            }
-            
-            return parseFloat(timeStr);
-        },
-        
-        // 秒转换为时间格式
-        secondsToTime(seconds) {
-            seconds = Math.floor(seconds);
-            const minutes = Math.floor(seconds / 60);
-            seconds = seconds % 60;
-            return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-        }
-    };
-    
-    // 初始化播放器控制
+
     PlayerController.init();
-    
-    // 选项卡切换功能
-    const tabButtons = document.querySelectorAll('.tab-btn');
-    const tabPanes = document.querySelectorAll('.tab-pane');
-    
-    // 为每个选项卡按钮添加点击事件
-    tabButtons.forEach(button => {
-        button.addEventListener('click', function() {
-            // 移除所有活动类
-            tabButtons.forEach(btn => btn.classList.remove('active'));
-            tabPanes.forEach(pane => pane.classList.remove('active'));
-            
-            // 为当前点击的按钮和对应的面板添加活动类
-            button.classList.add('active');
-            const tabId = button.getAttribute('data-tab');
-            document.getElementById(tabId).classList.add('active');
-        });
-    });
-    
-    // 当点击播放列表按钮时切换到歌单选项卡
-    const playlistBtn = document.getElementById('playlistBtn');
-    if (playlistBtn) {
-        playlistBtn.addEventListener('click', function() {
-            // 找到歌单选项卡按钮并触发点击
-            const playlistTabBtn = document.querySelector('[data-tab="playlist-tab"]');
-            if (playlistTabBtn) {
-                playlistTabBtn.click();
-            }
-        });
-    }
 });
 
