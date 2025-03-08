@@ -60,6 +60,31 @@
             </div>
           </div>
         </div>
+        
+        <!-- 修改搜索功能，移除搜索类型选择器 -->
+        <div class="search-section">
+          <div class="search-header">
+            <h3>搜索歌曲</h3>
+          </div>
+          <div class="search-container">
+            <div class="input-group search-input">
+              <input type="text" id="searchInput" placeholder="搜索歌曲名或歌手...">
+              <button id="searchBtn" class="search-btn"><i class="fa-solid fa-search"></i></button>
+            </div>
+          </div>
+          
+          <!-- 搜索结果 -->
+          <div id="searchResults" class="search-results">
+            <div class="results-header">
+              <span>歌曲名</span>
+              <span>歌手</span>
+              <span>操作</span>
+            </div>
+            <div id="resultsList" class="results-list">
+              <!-- 搜索结果将由JS动态添加 -->
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- 视频信息选项卡 -->

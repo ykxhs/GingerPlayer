@@ -649,5 +649,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   
+  // 获取所有歌曲
+  if (message.action === "getAllSongs") {
+    getAllSongs()
+      .then(songs => sendResponse({ success: true, songs: songs }))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+  
+  // 添加歌曲到歌单
+  if (message.action === "addSongToPlaylist") {
+    addPlaylistSong(message.playlistId, message.songId)
+      .then(() => sendResponse({ success: true }))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+  
   return false;
 });

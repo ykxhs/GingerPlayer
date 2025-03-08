@@ -598,3 +598,142 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--text-color);
   margin-bottom: 4px;
 }
+
+/* 搜索部分样式 */
+.search-section {
+  background-color: var(--card-bg);
+  border-radius: 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  padding: 16px;
+  margin-top: 20px;
+  margin-bottom: 20px;
+}
+
+.search-header {
+  margin-bottom: 12px;
+}
+
+.search-container {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 15px;
+}
+
+.search-input {
+  flex: 1;
+  position: relative;
+  margin-bottom: 0;
+}
+
+.search-input input {
+  padding-right: 40px;
+  width: 100%;
+  padding: 8px 12px;
+  padding-right: 40px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 14px;
+  outline: none;
+  transition: border 0.2s;
+}
+
+.search-input input:focus {
+  border-color: var(--primary-color);
+}
+
+.search-btn {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  color: var(--primary-color);
+  cursor: pointer;
+  padding: 8px;
+}
+
+/* 搜索结果样式 */
+.search-results {
+  max-height: 250px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  display: none; /* 默认隐藏，有结果时显示 */
+}
+
+.search-results.active {
+  display: block;
+}
+
+.results-header {
+  display: grid;
+  grid-template-columns: 2fr 1fr 80px;
+  padding: 10px;
+  background-color: rgba(0, 0, 0, 0.05);
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.results-list {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.result-item {
+  display: grid;
+  grid-template-columns: 2fr 1fr 80px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-color);
+  align-items: center;
+}
+
+.result-item:hover {
+  background-color: rgba(255, 112, 67, 0.05);
+}
+
+.result-item:last-child {
+  border-bottom: none;
+}
+
+.result-song, .result-singer {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-actions {
+  display: flex;
+  gap: 5px;
+  justify-content: center;
+}
+
+.result-btn {
+  background: none;
+  border: none;
+  padding: 5px;
+  cursor: pointer;
+  border-radius: 4px;
+  color: var(--light-text);
+}
+
+.result-btn:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+  color: var(--primary-color);
+}
+
+.result-btn.play-btn {
+  color: var(--primary-color);
+}
+
+.result-btn.add-btn {
+  color: var(--secondary-color);
+}
+
+.no-results {
+  text-align: center;
+  padding: 20px;
+  color: var(--light-text);
+}
