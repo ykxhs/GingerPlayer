@@ -47,7 +47,7 @@ const PlayerController = {
       const url = await this.fetchSongStream(song.bvid, song.cid);
       // 保存音频URL以便重新播放
       PlayerState.player.currentSongInfo.audioUrl = url;
-      
+      Logger.info(`开始播放歌曲: ${url}`);
       const response = await OffscreenManager.sendMessage({
         action: "play",
         playSongInfo: {
@@ -241,14 +241,67 @@ const PlayerController = {
     }
   },
   
-  // 加载播放列表
-  async loadPlaylist(playlistId) {
+
+  // 添加到 PlayerController 对象中
+  async getPlaylistsForSong(songId) {
     try {
-      const songs = await getSongsByPlaylistId(playlistId);
-      PlayerState.player.currentPlaylist = songs;
-      return { success: true, songs };
+      // 获取所有歌单歌曲关联
+      const allPlaylistSongs = await getAllPlaylistSongs();
+      
+      // 找出包含指定歌曲的所有关联
+      const relevantAssociations = allPlaylistSongs.filter(ps => ps.songId === parseInt(songId));
+      
+      // 如果没有关联，直接返回空数组
+      if (relevantAssociations.length === 0) {
+        return { success: true, playlists: [] };
+      }
+      
+      // 获取所有歌单
+      const allPlaylists = await getAllPlaylists();
+      
+      // 筛选出包含该歌曲的歌单
+      const songPlaylists = allPlaylists.filter(playlist => 
+        relevantAssociations.some(assoc => assoc.playlistId === playlist.playlistId)
+      );
+      
+      return { success: true, playlists: songPlaylists };
     } catch (error) {
-      Logger.error(`加载播放列表失败: ${error.message}`);
+      Logger.error(`获取歌曲所属歌单失败: ${error.message}`);
+      return { success: false, error: error.message };
+    }
+  },
+
+  // 添加到 PlayerController 对象中
+  async updateSongPlaylists(songId, playlistIds) {
+    try {
+      songId = parseInt(songId);
+      // 首先获取歌曲当前所属的所有歌单关联
+      const allPlaylistSongs = await getAllPlaylistSongs();
+      const currentAssociations = allPlaylistSongs.filter(ps => ps.songId === songId);
+      
+      // 找出需要新增的关联
+      const toAdd = playlistIds.filter(playlistId => 
+        !currentAssociations.some(assoc => assoc.playlistId === playlistId)
+      );
+      
+      // 找出需要删除的关联
+      const toRemove = currentAssociations.filter(assoc => 
+        !playlistIds.includes(assoc.playlistId)
+      );
+      
+      // 执行删除操作
+      for (const assoc of toRemove) {
+        await deletePlaylistSong(assoc.playlistId, songId);
+      }
+      
+      // 执行添加操作
+      for (const playlistId of toAdd) {
+        await addPlaylistSong(playlistId, songId);
+      }
+      
+      return { success: true };
+    } catch (error) {
+      Logger.error(`更新歌曲所属歌单失败: ${error.message}`);
       return { success: false, error: error.message };
     }
   }
@@ -553,8 +606,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   
   if (message.action === "getSongsByPlaylistId") {
-    PlayerController.loadPlaylist(message.playlistId)
-      .then(response => sendResponse(response))
+    getSongsByPlaylistId(message.playlistId)
+      .then(songs => sendResponse({ success: true, songs: songs }))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+  if (message.action === "getPlaylistById") {
+    getPlaylistById(message.playlistId)
+      .then(playlist => sendResponse({ success: true, playlist: playlist }))
       .catch(error => sendResponse({ success: false, error: error.message }));
     return true;
   }
@@ -563,6 +622,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     getAllPlaylists()
       .then(playlists => sendResponse({ success: true, playlists: playlists }))
       .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
+  if (message.action === "deletePlaylist") {
+    deletePlaylist(message.playlistId)
+      .then(response => sendResponse({ success: true, response: response }))
+      .catch(error => {
+        console.error("Error deleting playlist:", error);
+        sendResponse({ success: false, error: error.message || "删除歌单失败" });
+      });
+    
     return true;
   }
   
@@ -576,6 +646,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "playSong") {
     PlayerController.playSong(message.songId, message.currentTime)
       .then(response => sendResponse(response))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
+  if (message.action === "getSongById") {
+    Logger.info(`获取歌曲信息: ${message.songId}`);
+    getSongById(message.songId)
+      .then(song => sendResponse({ success: true, song: song }))
       .catch(error => sendResponse({ success: false, error: error.message }));
     return true;
   }
@@ -660,6 +738,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // 添加歌曲到歌单
   if (message.action === "addSongToPlaylist") {
     addPlaylistSong(message.playlistId, message.songId)
+      .then(() => sendResponse({ success: true }))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
+  // 歌单
+  if (message.action === "addPlaylist") {
+    console.log(message.playlist);
+    addPlaylist(message.playlist)
       .then(() => sendResponse({ success: true }))
       .catch(error => sendResponse({ success: false, error: error.message }));
     return true;
@@ -751,6 +838,38 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ success: false, error: error.message });
     }
     return false;
+  }
+
+  if (message.action === "getPlaylistsForSong") {
+    if (!message.songId) {
+      sendResponse({ success: false, error: "未提供歌曲ID" });
+      return true;
+    }
+    
+    PlayerController.getPlaylistsForSong(message.songId)
+      .then(response => sendResponse(response))
+      .catch(error => {
+        console.error("Error getting playlists for song:", error);
+        sendResponse({ success: false, error: error.message || "获取歌曲所属歌单失败" });
+      });
+    
+    return true;
+  }
+  
+  if (message.action === "updateSongPlaylists") {
+    if (!message.songId || !Array.isArray(message.playlistIds)) {
+      sendResponse({ success: false, error: "参数无效" });
+      return true;
+    }
+    
+    PlayerController.updateSongPlaylists(message.songId, message.playlistIds)
+      .then(response => sendResponse(response))
+      .catch(error => {
+        console.error("Error updating song playlists:", error);
+        sendResponse({ success: false, error: error.message || "更新歌曲所属歌单失败" });
+      });
+    
+    return true;
   }
   
   return false;

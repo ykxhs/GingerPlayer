@@ -15,7 +15,7 @@
       <h1>GingerPlayer</h1>
     </header>
 
-    <!-- 添加选项卡导航 -->
+    <!-- 选项卡导航 -->
     <div class="tab-navigation">
       <button class="tab-btn active" data-tab="player-tab"><i class="fa-solid fa-music"></i> 播放器</button>
       <button class="tab-btn" data-tab="video-tab"><i class="fa-solid fa-video"></i> 添加歌曲</button>
@@ -27,73 +27,65 @@
       <!-- 播放器选项卡 -->
       <div id="player-tab" class="tab-pane active">
         <div class="player-card">
-          <div class="player-container">
-            <div id="currentSongInfo" class="song-info">
-              <div class="song-cover">
-                <i class="fa-solid fa-music"></i>
-              </div>
-              <div class="song-details">
-                <span id="currentSongName">没有播放歌曲！</span>
-                <span id="currentSinger" class="singer-name">--</span>
-              </div>
+          <!-- 歌曲信息 -->
+          <div id="currentSongInfo" class="song-info">
+            <div class="song-cover"><i class="fa-solid fa-music"></i></div>
+            <div class="song-details">
+              <span id="currentSongName">没有播放歌曲！</span>
+              <span id="currentSinger" class="singer-name">--</span>
             </div>
-            
-            <div class="player-progress">
-              <div class="progress-container" id="progressContainer">
-                <div class="progress-bar" id="progressBar"></div>
-              </div>
-              <div class="time-display">
-                <span id="currentTime">00:00</span> / <span id="totalTime">00:00</span>
-              </div>
+          </div>
+          
+          <!-- 进度条 -->
+          <div class="player-progress">
+            <div class="progress-container" id="progressContainer">
+              <div class="progress-bar" id="progressBar"></div>
             </div>
+            <div class="time-display">
+              <span id="currentTime">00:00</span> / <span id="totalTime">00:00</span>
+            </div>
+          </div>
 
-            <div class="controls-buttons">
-              <button id="prevBtn" class="control-btn"><i class="fa-solid fa-backward-step"></i></button>
-              <button id="playBtn" class="control-btn play-btn"><i class="fa-solid fa-play"></i></button>
-              <button id="nextBtn" class="control-btn"><i class="fa-solid fa-forward-step"></i></button>
-              
-              <div class="volume-control">
-                <i class="fa-solid fa-volume-high volume-icon"></i>
-                <input type="range" id="volumeSlider" min="0" max="1" step="0.1" value="0.7">
-              </div>
-              <button id="playlistBtn" class="control-btn" title="当前播放列表"><i class="fa-solid fa-list"></i></button>
-              <button id="searchBtn" class="control-btn" title="搜索歌曲或歌单"><i class="fa-solid fa-search"></i></button>
+          <!-- 控制按钮 -->
+          <div class="controls-buttons">
+            <button id="prevBtn" class="control-btn"><i class="fa-solid fa-backward-step"></i></button>
+            <button id="playBtn" class="control-btn play-btn"><i class="fa-solid fa-play"></i></button>
+            <button id="nextBtn" class="control-btn"><i class="fa-solid fa-forward-step"></i></button>
+            
+            <div class="volume-control">
+              <i class="fa-solid fa-volume-high volume-icon"></i>
+              <input type="range" id="volumeSlider" min="0" max="1" step="0.1" value="0.7">
             </div>
+            <button id="playlistBtn" class="control-btn" title="当前播放列表"><i class="fa-solid fa-list"></i></button>
+            <button id="searchBtn" class="control-btn" title="搜索歌曲或歌单"><i class="fa-solid fa-search"></i></button>
           </div>
         </div>
         
-        <!-- 添加播放列表弹出面板 -->
+        <!-- 播放列表面板 -->
         <div id="currentPlaylistPanel" class="playlist-panel">
-          <div class="playlist-header">
+          <div class="panel-header">
             <h3>当前播放列表</h3>
-            <button id="closePlaylistBtn" class="close-btn"><i class="fa-solid fa-times"></i></button>
           </div>
-          <div id="currentPlaylistContent" class="playlist-content">
-            <div id="playlistEmptyMsg" class="playlist-empty">
-              <p>播放列表为空</p>
-            </div>
-            <ul id="currentPlaylistItems" class="playlist-items">
-              <!-- 播放列表项将由JS动态添加 -->
-            </ul>
+          <div class="playlist-content">
+            <p id="playlistEmptyMsg" class="playlist-empty">播放列表为空</p>
+            <ul id="currentPlaylistItems" class="playlist-items"></ul>
           </div>
         </div>
         
-        <!-- 修改搜索部分，改为弹出面板形式 -->
+        <!-- 搜索面板 -->
         <div id="searchPanel" class="search-panel">
-          <div class="search-header">
+          <div class="panel-header">
             <h3>搜索</h3>
-            <button id="closeSearchBtn" class="close-btn"><i class="fa-solid fa-times"></i></button>
           </div>
-          <div class="search-container">
-            <div class="search-type-selector">
-              <select id="searchTypeSelect">
-                <option value="song">歌曲</option>
-                <option value="playlist">歌单</option>
-              </select>
-            </div>
-            <div class="input-group search-input">
+          
+          <div class="search-form">
+            <select id="searchTypeSelect">
+              <option value="song">歌曲</option>
+              <option value="playlist">歌单</option>
+            </select>
+            <div class="search-input-group">
               <input type="text" id="searchInput" placeholder="搜索歌曲名或歌手...">
-              <button id="performSearchBtn" class="search-btn"><i class="fa-solid fa-search"></i></button>
+              <button id="performSearchBtn"><i class="fa-solid fa-search"></i></button>
             </div>
           </div>
           
@@ -106,9 +98,7 @@
                 <span>歌手</span>
                 <span>操作</span>
               </div>
-              <div id="resultsList" class="results-list">
-                <!-- 搜索结果将由JS动态添加 -->
-              </div>
+              <div id="resultsList" class="results-list"></div>
             </div>
             
             <!-- 歌单搜索结果 -->
@@ -118,15 +108,13 @@
                 <span>歌曲数</span>
                 <span>操作</span>
               </div>
-              <div id="playlistResultsList" class="results-list">
-                <!-- 歌单搜索结果将由JS动态添加 -->
-              </div>
+              <div id="playlistResultsList" class="results-list"></div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- 视频信息选项卡 -->
+      <!-- 添加歌曲选项卡 -->
       <div id="video-tab" class="tab-pane">
         <div id="videoInfo" class="video-info">
           <h3>视频信息</h3>
@@ -157,17 +145,34 @@
           <div class="save-section">
             <div class="target-playlist">
               <label for="playlistSelect">保存到:</label>
-              <select id="playlistSelect">
-                <!-- 歌单选项将通过JavaScript动态添加 -->
-              </select>
+              <select id="playlistSelect"></select>
             </div>
             <button id="saveSongBtn" class="btn primary-btn"><i class="fa-solid fa-save"></i> 保存</button>
           </div>
         </div>
       </div>
       
+      <!-- 管理选项卡 -->
+      <div id="manage-tab" class="tab-pane">
+        <div class="manage-section">
+          <h3>管理功能</h3>
+          <p class="manage-desc">管理您的歌曲和歌单</p>
+          
+          <div class="manage-buttons">
+            <button id="manageSongsBtn" class="manage-btn">
+              <i class="fa-solid fa-music"></i>
+              <span>歌曲管理</span>
+            </button>
+            <button id="managePlaylistsBtn" class="manage-btn">
+              <i class="fa-solid fa-list"></i>
+              <span>歌单管理</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
-  <!-- 引入工具函数模块 -->
   <script src="js/utils.js"></script>
   <script src="js/api.js"></script>
   <script src="js/popup.js"></script>

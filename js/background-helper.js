@@ -318,6 +318,171 @@ function getSongsByPlaylistId(playlistId) {
 }
 
 /**
+ * 获取包含指定歌曲的所有歌单
+ * @param {number} songId - 歌曲ID
+ * @returns {Promise<Array>} 包含该歌曲的所有歌单数组
+ */
+function getPlaylistsForSong(songId) {
+    return new Promise((resolve, reject) => {
+        if (!songId || isNaN(songId)) {
+            reject(new Error("无效的歌曲ID"));
+            return;
+        }
+
+        openDatabase(dbName, dbVersion).then(db => {
+            const transaction = db.transaction(['playlistSongs', 'playlists'], 'readonly');
+            const playlistSongsStore = transaction.objectStore('playlistSongs');
+            const playlistsStore = transaction.objectStore('playlists');
+            
+            // 查找包含该歌曲的所有歌单关联
+            const songIndex = playlistSongsStore.index('songId_index');
+            const request = songIndex.getAll(parseInt(songId));
+            
+            request.onsuccess = () => {
+                const associations = request.result;
+                if (!associations || associations.length === 0) {
+                    // 没有找到关联的歌单
+                    resolve([]);
+                    return;
+                }
+                
+                // 获取歌单ID列表
+                const playlistIds = associations.map(assoc => assoc.playlistId);
+                
+                // 获取所有歌单详情
+                const playlists = [];
+                let loadedCount = 0;
+                
+                playlistIds.forEach(playlistId => {
+                    const playlistRequest = playlistsStore.get(playlistId);
+                    
+                    playlistRequest.onsuccess = () => {
+                        if (playlistRequest.result) {
+                            playlists.push(playlistRequest.result);
+                        }
+                        
+                        loadedCount++;
+                        
+                        // 当所有歌单都加载完成后，返回结果
+                        if (loadedCount === playlistIds.length) {
+                            resolve(playlists);
+                        }
+                    };
+                    
+                    playlistRequest.onerror = (event) => {
+                        reject(new Error("获取歌单详情失败: " + event.target.error));
+                    };
+                });
+            };
+            
+            request.onerror = (event) => {
+                reject(new Error("查询歌曲关联失败: " + event.target.error));
+            };
+            
+            transaction.oncomplete = () => db.close();
+        }).catch(error => {
+            reject(new Error("数据库操作失败: " + error.message));
+        });
+    });
+}
+
+/**
+ * 更新歌曲所属的歌单
+ * @param {number} songId - 歌曲ID
+ * @param {Array<number>} playlistIds - 要关联的歌单ID数组
+ * @returns {Promise<string>} 成功消息
+ */
+function updateSongPlaylists(songId, playlistIds) {
+    return new Promise(async (resolve, reject) => {
+        if (!songId || isNaN(songId)) {
+            reject(new Error("无效的歌曲ID"));
+            return;
+        }
+        
+        if (!Array.isArray(playlistIds)) {
+            reject(new Error("歌单ID列表必须是数组"));
+            return;
+        }
+        
+        try {
+            // 首先检查歌曲是否存在
+            const song = await getSongById(parseInt(songId));
+            
+            // 获取歌曲当前所属的所有歌单关联
+            const db = await openDatabase(dbName, dbVersion);
+            const transaction = db.transaction(['playlistSongs'], 'readwrite');
+            const playlistSongsStore = transaction.objectStore('playlistSongs');
+            
+            // 获取当前歌曲的所有歌单关联
+            const songIndex = playlistSongsStore.index('songId_index');
+            const currentAssociationsRequest = songIndex.getAll(parseInt(songId));
+            
+            currentAssociationsRequest.onsuccess = async () => {
+                const currentAssociations = currentAssociationsRequest.result || [];
+                
+                // 找出需要删除的关联
+                const currentPlaylistIds = currentAssociations.map(assoc => assoc.playlistId);
+                const toRemove = currentPlaylistIds.filter(id => !playlistIds.includes(id));
+                
+                // 找出需要添加的关联
+                const toAdd = playlistIds.filter(id => !currentPlaylistIds.includes(id));
+                
+                // 执行删除操作
+                for (const playlistId of toRemove) {
+                    try {
+                        // 查找并删除特定关联
+                        const index = playlistSongsStore.index('playlistId_index');
+                        const request = index.openCursor(IDBKeyRange.only(playlistId));
+                        
+                        request.onsuccess = (event) => {
+                            const cursor = event.target.result;
+                            if (cursor) {
+                                if (cursor.value.songId === parseInt(songId)) {
+                                    cursor.delete();
+                                }
+                                cursor.continue();
+                            }
+                        };
+                    } catch (error) {
+                        console.error("删除歌单关联失败:", error);
+                    }
+                }
+                
+                // 执行添加操作
+                for (const playlistId of toAdd) {
+                    const addRequest = playlistSongsStore.add({
+                        playlistId: parseInt(playlistId),
+                        songId: parseInt(songId)
+                    });
+                    
+                    addRequest.onerror = (event) => {
+                        console.error("添加歌单关联失败:", event.target.error);
+                    };
+                }
+                
+                transaction.oncomplete = () => {
+                    db.close();
+                    resolve("歌曲歌单关联更新成功");
+                };
+                
+                transaction.onerror = (event) => {
+                    db.close();
+                    reject(new Error("更新歌单关联事务失败: " + event.target.error));
+                };
+            };
+            
+            currentAssociationsRequest.onerror = (event) => {
+                db.close();
+                reject(new Error("获取当前歌单关联失败: " + event.target.error));
+            };
+            
+        } catch (error) {
+            reject(new Error("更新歌曲歌单关联失败: " + error.message));
+        }
+    });
+}
+
+/**
  * 更新歌曲信息
  * @param {Object} song - 含有songId的歌曲信息对象
  * @returns {Promise<number>} 更新的歌曲ID
@@ -422,6 +587,58 @@ function deletePlaylist(playlistId) {
         }).catch(reject);
     });
 }
+
+  
+  /**
+   * 从歌单中移除歌曲
+   * @param {number} playlistId - 歌单ID
+   * @param {number} songId - 歌曲ID
+   * @returns {Promise<string>} 成功消息
+   */
+  function removeSongFromPlaylist(playlistId, songId) {
+    return new Promise((resolve, reject) => {
+      if (!playlistId || isNaN(playlistId) || !songId || isNaN(songId)) {
+        reject(new Error("无效的歌单ID或歌曲ID"));
+        return;
+      }
+  
+      openDatabase(dbName, dbVersion).then(db => {
+        const transaction = db.transaction(['playlistSongs'], 'readwrite');
+        const store = transaction.objectStore('playlistSongs');
+        
+        // 查找特定的关联记录
+        const index = store.index('composite_index');
+        const request = index.openCursor(IDBKeyRange.only([parseInt(playlistId), parseInt(songId)]));
+        
+        request.onsuccess = event => {
+          const cursor = event.target.result;
+          if (cursor) {
+            cursor.delete();
+          } else {
+            // 没有找到匹配的记录
+            console.warn(`未找到歌单${playlistId}和歌曲${songId}的关联`);
+          }
+        };
+        
+        request.onerror = event => {
+          reject(new Error(`查找关联失败: ${event.target.error}`));
+        };
+        
+        transaction.oncomplete = () => {
+          db.close();
+          resolve("歌曲已从歌单中移除");
+        };
+        
+        transaction.onerror = event => {
+          db.close();
+          reject(new Error(`移除歌曲事务失败: ${event.target.error}`));
+        };
+        
+      }).catch(error => {
+        reject(new Error(`数据库操作失败: ${error.message}`));
+      });
+    });
+  }
 
 /**
  * 从歌单中删除特定歌曲
