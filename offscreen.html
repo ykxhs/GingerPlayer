@@ -1,14 +1,11 @@
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <title>B站音乐播放器 - 后台播放</title>
-</head>
-<body>
-  <div id="player-container">
-    <audio id="audioPlayer"></audio>
-  </div>
-  <script src="js/utils.js"></script>
-  <script src="js/offscreen.js"></script>
-</body>
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <title>GingerPlayer 后台播放器</title>
+  </head>
+  <body>
+    <audio id="audioPlayer" preload="auto"></audio>
+    <script type="module" src="src/offscreen.js"></script>
+  </body>
 </html>

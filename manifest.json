@@ -1,44 +1,68 @@
 {
   "manifest_version": 3,
   "name": "GingerPlayer",
-  "version": "1.0",
-  "description": "从B站视频中提取音频并播放指定时间段",
+  "description": "从哔哩哔哩视频中提取音频并在后台播放。",
+  "version": "0.1.0",
   "action": {
+    "default_title": "GingerPlayer",
     "default_popup": "popup.html",
     "default_icon": {
-      "16": "images/icon16.png",
-      "48": "images/icon48.png",
-      "32": "images/icon32.png",
-      "128": "images/icon128.png"
+      "16": "assets/icons/icon-16.png",
+      "32": "assets/icons/icon-32.png",
+      "48": "assets/icons/icon-48.png",
+      "128": "assets/icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "commands": {
+    "toggle-playback": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "播放或暂停 GingerPlayer"
+    },
+    "next-track": {
+      "suggested_key": {
+        "default": "Alt+Shift+Right"
+      },
+      "description": "播放下一首"
+    },
+    "previous-track": {
+      "suggested_key": {
+        "default": "Alt+Shift+Left"
+      },
+      "description": "播放上一首"
     }
   },
   "permissions": [
-    "activeTab",
     "storage",
-    "cookies",
+    "tabs",
     "offscreen",
-    "background"
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
-    "https://*.bilibili.com/*",
-    "https://api.bilibili.com/*"
+    "https://api.bilibili.com/*",
+    "https://search.bilibili.com/*",
+    "https://www.bilibili.com/*",
+    "https://*.bilivideo.com/*",
+    "https://*.bilivideo.cn/*"
   ],
-  "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'"
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "bilibili_media",
+        "enabled": true,
+        "path": "rules/bilibili-media.json"
+      }
+    ]
   },
   "icons": {
-    "16": "images/icon16.png",
-    "48": "images/icon48.png",
-    "32": "images/icon32.png",
-    "128": "images/icon128.png"
-  },
-  "background": {
-    "service_worker": "js/background.js"
-  },
-  "web_accessible_resources": [
-    {
-      "resources": ["offscreen.html"],
-      "matches": ["<all_urls>"]
-    }
-  ]
+    "16": "assets/icons/icon-16.png",
+    "32": "assets/icons/icon-32.png",
+    "48": "assets/icons/icon-48.png",
+    "128": "assets/icons/icon-128.png"
+  }
 }

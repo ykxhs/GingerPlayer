@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GingerPlayer 视觉预览</title>
+    <link rel="preload" href="src/popup.css" as="style">
+    <link rel="stylesheet" href="src/popup.css">
+  </head>
+  <body>
+    <main class="app" aria-label="GingerPlayer">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">哔哩哔哩音乐</p>
+          <h1>GingerPlayer</h1>
+        </div>
+        <button class="icon-button" id="openBilibili" title="在哔哩哔哩中搜索" aria-label="在哔哩哔哩中搜索">&#8599;</button>
+      </header>
+
+      <form class="search" id="searchForm">
+        <input id="searchInput" type="search" placeholder="搜索歌曲、BV/av号或链接，可加 #00:15-01:45" autocomplete="off">
+        <button id="searchButton" type="submit" title="搜索" aria-label="搜索">&#128269;&#65038;</button>
+      </form>
+      <button id="addCurrentTabButton" class="current-tab-button" type="button">添加当前哔哩哔哩视频</button>
+
+      <section class="now-playing" aria-label="正在播放">
+        <img id="cover" class="cover" alt="" src="">
+        <div class="playback-visualizer" aria-hidden="true">
+          <span></span>
+          <span></span>
+          <span></span>
+          <span></span>
+        </div>
+        <div class="track-copy">
+          <p id="status" class="status">就绪</p>
+          <h2 id="title">选择一段哔哩哔哩视频作为音乐</h2>
+          <p id="artist">搜索并加入播放队列即可开始</p>
+          <section class="controls" aria-label="播放控制">
+            <button class="icon-button" id="prevButton" title="上一首" aria-label="上一首" disabled>&#8249;</button>
+            <button class="play-button" id="playButton" title="播放" aria-label="播放" disabled>&#9654;</button>
+            <button class="icon-button" id="nextButton" title="下一首" aria-label="下一首" disabled>&#8250;</button>
+            <button class="icon-button" id="favoriteButton" title="收藏" aria-label="收藏" disabled>&#9825;</button>
+            <button class="icon-button" id="openTrackButton" title="打开源视频" aria-label="打开源视频" disabled>&#8599;</button>
+            <button class="icon-button" id="repeatButton" title="播放模式：顺序播放" aria-label="播放模式：顺序播放" aria-pressed="false" disabled>&#8594;</button>
+            <div class="volume-control">
+              <button class="icon-button" id="volumeButton" title="音量" aria-label="音量" aria-haspopup="true" aria-expanded="false">&#128266;&#65038;</button>
+              <div id="volumePopover" class="volume-popover" role="group" aria-label="音量控制" hidden>
+                <input id="volumeSlider" type="range" min="0" max="100" step="1" value="80" aria-label="音量">
+                <strong id="volumeValue">80%</strong>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="progress" aria-label="播放进度">
+        <span id="progressElapsed">0:00</span>
+        <input id="progressBar" type="range" min="0" max="100" step="1" value="0" aria-label="播放进度" disabled>
+        <span id="progressDuration">0:00</span>
+      </section>
+      <p id="message" class="message" role="status"></p>
+
+      <nav class="tabs" aria-label="内容标签" role="tablist">
+        <button class="tab is-active" data-tab="queue" role="tab" aria-controls="queuePanel" aria-selected="true" type="button"><span>队列</span><span id="queueCount" class="tab-count">0</span></button>
+        <button class="tab" data-tab="search" role="tab" aria-controls="searchPanel" aria-selected="false" type="button"><span>搜索</span><span id="searchCount" class="tab-count">0</span></button>
+        <button class="tab" data-tab="favorites" role="tab" aria-controls="favoritesPanel" aria-selected="false" type="button"><span>收藏</span><span id="favoritesCount" class="tab-count">0</span></button>
+        <button class="tab" data-tab="recent" role="tab" aria-controls="recentPanel" aria-selected="false" type="button"><span>最近</span><span id="recentCount" class="tab-count">0</span></button>
+        <button class="tab" data-tab="playlists" role="tab" aria-controls="playlistsPanel" aria-selected="false" type="button"><span>歌单</span><span id="playlistsCount" class="tab-count">0</span></button>
+      </nav>
+
+      <section class="panel is-active" id="queuePanel" role="tabpanel" aria-label="播放队列">
+        <button id="clearQueueButton" class="clear-queue" type="button" disabled>清空队列</button>
+        <div id="queueList" class="track-list"></div>
+      </section>
+
+      <section class="panel" id="searchPanel" role="tabpanel" aria-label="搜索结果" hidden>
+        <div class="panel-actions">
+          <button id="addAllSearchButton" class="panel-clear add-all-search" type="button" disabled>全部加入</button>
+          <button id="clearSearchButton" class="panel-clear" type="button" disabled>清空结果</button>
+        </div>
+        <div id="searchList" class="track-list"></div>
+      </section>
+
+      <section class="panel" id="favoritesPanel" role="tabpanel" aria-label="收藏" hidden>
+        <button id="clearFavoritesButton" class="panel-clear" type="button" disabled>清空收藏</button>
+        <div id="favoritesList" class="track-list"></div>
+      </section>
+
+      <section class="panel" id="recentPanel" role="tabpanel" aria-label="最近播放" hidden>
+        <button id="clearRecentButton" class="panel-clear" type="button" disabled>清空最近播放</button>
+        <div id="recentList" class="track-list"></div>
+      </section>
+
+      <section class="panel" id="playlistsPanel" role="tabpanel" aria-label="歌单" hidden>
+        <form id="playlistCreateForm" class="playlist-create">
+          <input id="playlistNameInput" type="text" maxlength="30" placeholder="新建歌单名称" aria-label="歌单名称" required>
+          <button id="playlistSaveButton" type="submit" title="新建歌单" aria-label="新建歌单">+</button>
+          <button id="playlistCancelEditButton" type="button" title="取消重命名" aria-label="取消重命名" hidden>&times;</button>
+        </form>
+        <div class="playlist-toolbar">
+          <select id="playlistSelect" aria-label="选择歌单"></select>
+          <button id="playPlaylistButton" type="button" title="播放歌单" aria-label="播放歌单">&#9654;</button>
+          <button id="renamePlaylistButton" type="button" title="重命名歌单" aria-label="重命名歌单">&#9998;</button>
+          <button id="deletePlaylistButton" type="button" title="删除歌单" aria-label="删除歌单">&times;</button>
+        </div>
+        <div id="playlistList" class="track-list"></div>
+      </section>
+    </main>
+    <dialog id="playlistDialog" class="playlist-dialog">
+      <form method="dialog" class="playlist-dialog-body">
+        <header>
+          <strong>加入歌单</strong>
+          <button value="cancel" type="submit" title="关闭" aria-label="关闭">&times;</button>
+        </header>
+        <p id="playlistTrackTitle" class="playlist-track-title"></p>
+        <label>选择歌单<select id="playlistTargetSelect"></select></label>
+        <label>或新建歌单<input id="playlistNewName" type="text" maxlength="30" placeholder="输入新歌单名称"></label>
+        <div class="playlist-dialog-actions">
+          <button value="cancel" type="submit">取消</button>
+          <button id="confirmPlaylistAddButton" type="button">加入</button>
+        </div>
+      </form>
+    </dialog>
+    <script>
+      const cover = (a, b) => `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 160'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' x2='1' y1='0' y2='1'%3E%3Cstop stop-color='%23${a}'/%3E%3Cstop offset='1' stop-color='%23${b}'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='160' height='160' rx='14' fill='url(%23g)'/%3E%3Ccircle cx='105' cy='55' r='18' fill='rgba(255,255,255,.36)'/%3E%3Cpath d='M44 112c20-35 43-35 72 0' fill='rgba(255,255,255,.28)'/%3E%3C/svg%3E`;
+      const previewTracks = [
+        {
+          id: 'BV1visual001',
+          title: '深夜城市流行音乐合集',
+          artist: '音乐区创作者甲',
+          cover: cover('fb7299', '00aeec'),
+          duration: '04:12',
+          url: 'https://www.bilibili.com/video/BV1visual001'
+        },
+        {
+          id: 'BV2visual002',
+          title: '青色灯光下的学习纯音乐',
+          artist: '姜糖音乐工作室',
+          cover: cover('00aeec', 'f6d365'),
+          duration: '03:36',
+          url: 'https://www.bilibili.com/video/BV2visual002'
+        },
+        {
+          id: 'av170001',
+          title: '经典翻唱现场精选',
+          artist: '经典视频作者',
+          cover: cover('f6d365', 'fb7299'),
+          duration: '05:08',
+          url: 'https://www.bilibili.com/video/av170001'
+        }
+      ];
+      let gingerPlayerState = {
+        queue: previewTracks,
+        favoriteIds: ['BV1visual001', 'av170001'],
+        recentTrackIds: ['BV2visual002', 'BV1visual001'],
+        playlists: [
+          { id: 'playlist-focus', name: '专注工作', trackIds: ['BV1visual001', 'BV2visual002'] },
+          { id: 'playlist-classics', name: '经典收藏', trackIds: ['av170001'] }
+        ],
+        selectedPlaylistId: 'playlist-focus',
+        searchResults: previewTracks.slice().reverse(),
+        tracksById: Object.fromEntries(previewTracks.map((track) => [track.id, track])),
+        selectedTrackId: 'BV1visual001',
+        isPlaying: true,
+        playMode: 'queue',
+        repeatQueue: true,
+        repeatOne: false,
+        volume: 0.74,
+        error: ''
+      };
+      const storageKey = 'gingerPlayerState';
+      const listeners = [];
+      window.chrome = {
+        storage: {
+          local: {
+            async get() { return { [storageKey]: gingerPlayerState }; },
+            async set(value) {
+              gingerPlayerState = value[storageKey] || gingerPlayerState;
+              listeners.forEach((listener) => listener({ [storageKey]: { newValue: gingerPlayerState } }, 'local'));
+            }
+          },
+          onChanged: {
+            addListener(listener) { listeners.push(listener); },
+            removeListener(listener) {
+              const index = listeners.indexOf(listener);
+              if (index !== -1) listeners.splice(index, 1);
+            }
+          }
+        },
+        runtime: {
+          async sendMessage(message) {
+            const selected = gingerPlayerState.tracksById[gingerPlayerState.selectedTrackId];
+            if (message.type === 'SEARCH_BILIBILI') return { ok: true, tracks: gingerPlayerState.searchResults };
+            if (message.type === 'GET_CURRENT_TAB_TRACK') return { ok: true, track: gingerPlayerState.searchResults[0] };
+            if (message.type === 'PLAY_TRACK') {
+              return { ok: true, status: { trackId: message.track.id, paused: false, currentTime: 86, duration: 252, volume: message.volume } };
+            }
+            if (message.type === 'CONTROL_PLAYBACK') {
+              return { ok: true, status: { trackId: selected.id, paused: message.action === 'pause', currentTime: 96, duration: 252, volume: gingerPlayerState.volume } };
+            }
+            if (message.type === 'GET_PLAYBACK_STATUS') {
+              return { ok: true, status: { trackId: selected.id, paused: false, currentTime: 96, duration: 252, volume: gingerPlayerState.volume } };
+            }
+            return { ok: true };
+          }
+        },
+        tabs: { create({ url }) { console.log('Preview tab open:', url); } }
+      };
+    </script>
+    <script type="module" src="src/popup.js"></script>
+  </body>
+</html>
