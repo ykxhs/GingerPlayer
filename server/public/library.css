@@ -125,7 +125,8 @@ h1, h2 { font-size: 24px; letter-spacing: -0.5px; }
 .section-title { gap: 12px; flex-wrap: wrap; }
 #songCount { color: var(--muted); font-size: 14px; }
 #songHeading { scroll-margin-top: 24px; outline: none; overflow-wrap: anywhere; }
-#allSongs, #retry, #clearSearch { color: var(--violet); font-size: 14px; font-weight: 600; }
+#offline { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
+#allSongs, #retry, #clearSearch, #refreshCatalog { color: var(--violet); font-size: 14px; font-weight: 600; }
 .search { position: relative; }
 
 .search::before, .search::after {

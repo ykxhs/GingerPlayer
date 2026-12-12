@@ -39,6 +39,42 @@ function fixture(t) {
   return { sqlite, request, DB };
 }
 
+test('public HTML includes current D1 records as inert text and never embeds a management secret', async (t) => {
+  const { DB, sqlite } = fixture(t);
+  const song = catalog.tracks[0];
+  const title = 'R&B <盛夏> / $&';
+  sqlite.prepare('INSERT INTO videos (bvid, title) VALUES (?, ?)').run(song.bvid, song.videoTitle);
+  sqlite.prepare('INSERT INTO songs (id, bvid, title, artist) VALUES (?, ?, ?, ?)')
+    .run(song.songId, song.bvid, title, song.artist);
+  const ASSETS = {
+    async fetch(request) {
+      assert.equal(request.headers.has('if-none-match'), false);
+      assert.equal(new URL(request.url).pathname, '/index.html');
+      return new Response(readFileSync(new URL('../public/index.html', import.meta.url)), {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: 'shell' }
+      });
+    }
+  };
+  const ADMIN_TOKEN = crypto.randomUUID();
+  const response = await worker.fetch(new Request('https://example.org/?page=2', {
+    headers: { 'If-None-Match': 'shell' }
+  }), { ASSETS, DB, ADMIN_TOKEN });
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.equal(response.headers.has('ETag'), false);
+  const html = await response.text();
+  assert.ok(!html.includes(ADMIN_TOKEN));
+  const [, payload] = html.match(/<template id="libraryData">(.+?)<\/template>/);
+  assert.doesNotMatch(payload, /[<&]/);
+  const { tracks } = JSON.parse(payload);
+  assert.equal(tracks.length, 1);
+  assert.equal(tracks[0].title, title);
+  const fallback = await worker.fetch(new Request('https://example.org/'), {
+    ASSETS, DB: { prepare() { throw new Error('offline'); } }
+  });
+  const [, snapshot] = (await fallback.text()).match(/<template id="libraryData" data-fallback>(.+?)<\/template>/);
+  assert.deepEqual(JSON.parse(snapshot), catalog);
+});
+
 test('old databases retain songs, backfill verified source fields and initialize once', async (t) => {
   const { sqlite, request, DB } = fixture(t);
   sqlite.exec('DROP TABLE video_sources');

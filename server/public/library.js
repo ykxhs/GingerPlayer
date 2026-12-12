@@ -76,40 +76,49 @@ document.addEventListener('keydown', (event) => {
   }
 });
 retry.addEventListener('click', load);
+document.querySelector('#refreshCatalog').addEventListener('click', () => location.reload());
 load();
+
+async function readCatalog() {
+  const embedded = document.querySelector('#libraryData');
+  if (embedded) {
+    document.querySelector('#offline').hidden = !embedded.hasAttribute('data-fallback');
+    return JSON.parse(embedded.content.textContent);
+  }
+  // The standalone static export has neither an injected snapshot nor a Worker.
+  const response = await fetch('catalog.json', { signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw new Error('无法读取静态曲库');
+  staticCatalog = true;
+  return response.json();
+}
 
 async function load() {
   retry.hidden = true;
   feedback.textContent = '正在读取曲库…';
-  for (const path of ['api/library', 'catalog.json']) {
-    try {
-      const response = await fetch(path, { signal: AbortSignal.timeout(6000) });
-      if (!response.ok) continue;
-      const data = await response.json();
-      if (!Array.isArray(data.tracks) || !Array.isArray(data.playlists)) continue;
-      staticCatalog = path !== 'api/library';
-      library = catalogTracks(data.tracks);
-      const byId = new Map(library.map((song) => [song.songId, song]));
-      playlists.replaceChildren();
-      collections.clear();
-      for (const list of data.playlists) {
-        const tracks = list.songIds.map((id) => byId.get(id)).filter(Boolean);
-        if (tracks.length) playlists.append(playlistCard(list, tracks));
-      }
-      featured.hidden = !playlists.childElementCount;
-      query.disabled = false;
-      tools.hidden = false;
-      restoreSelection();
-      if (!window.scrollY && (view.page > 1 || view.query || selected)) {
-        songHeading.scrollIntoView({ block: 'start' });
-      }
-      return;
-    } catch {
-      // A static preview serves the same catalog JSON without a Worker.
-    }
+  let data;
+  try {
+    data = await readCatalog();
+    if (!Array.isArray(data.tracks) || !Array.isArray(data.playlists)) throw new Error('曲库不完整');
+  } catch {
+    feedback.textContent = '曲库暂时无法连接';
+    retry.hidden = false;
+    return;
   }
-  feedback.textContent = '曲库暂时无法连接';
-  retry.hidden = false;
+  library = catalogTracks(data.tracks);
+  const byId = new Map(library.map((song) => [song.songId, song]));
+  playlists.replaceChildren();
+  collections.clear();
+  for (const list of data.playlists) {
+    const tracks = list.songIds.map((id) => byId.get(id)).filter(Boolean);
+    if (tracks.length) playlists.append(playlistCard(list, tracks));
+  }
+  featured.hidden = !playlists.childElementCount;
+  query.disabled = false;
+  tools.hidden = false;
+  restoreSelection();
+  if (!window.scrollY && (view.page > 1 || view.query || selected)) {
+    songHeading.scrollIntoView({ block: 'start' });
+  }
 }
 
 function setCover(image, url) {

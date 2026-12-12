@@ -533,6 +533,11 @@ export function normalizeBilibiliImageUrl(value) {
 
 async function serveAsset(request, env) {
   if (new URL(request.url).pathname === '/') request = new Request(new URL('/index.html', request.url), request);
+  const publicPage = request.method === 'GET' && new URL(request.url).pathname === '/index.html' && env.DB;
+  if (publicPage) {
+    // A conditional request for the static shell must not omit the latest public songs.
+    request = new Request(request.url);
+  }
   const response = await env.ASSETS.fetch(request);
   const headers = new Headers(response.headers);
   const contentType = headers.get('Content-Type') || '';
@@ -544,6 +549,15 @@ async function serveAsset(request, env) {
     ? "default-src 'none'; script-src 'self' https://api.bilibili.com; base-uri 'none'; frame-ancestors 'self'"
     : "default-src 'self'; img-src 'self' data: https://*.hdslb.com/bfs/archive/; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'";
   headers.set('Content-Security-Policy', policy);
+  if (publicPage && response.status === 200 && contentType.includes('text/html')) {
+    const [html, data] = await Promise.all([response.text(), getLibrary(env.DB).catch(() => null)]);
+    // Treat titles and other editable fields as text, never HTML or executable script.
+    const payload = JSON.stringify(data || catalog).replaceAll('&', '\\u0026').replaceAll('<', '\\u003c');
+    const snapshot = '<template id="libraryData"' + (data ? '' : ' data-fallback') + '>' + payload + '</template>';
+    headers.set('Cache-Control', 'no-store');
+    for (const key of ['ETag', 'Last-Modified', 'Content-Length', 'Content-Encoding']) headers.delete(key);
+    return new Response(html.replace('<!-- library-data -->', () => snapshot), { headers });
+  }
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
