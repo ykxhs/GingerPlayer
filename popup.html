@@ -26,6 +26,7 @@
     <div id="nav">
       <button data-page="home" data-icon="grid">歌单</button>
       <button data-page="library" data-icon="disc">曲库</button>
+      <button data-page="artists" data-icon="artist">歌手</button>
       <button data-page="favorites" data-icon="heart">收藏</button>
       <button data-page="recent" data-icon="clock">最近</button>
       <button data-page="queue" data-icon="queue">队列<span id="count"></span></button>
@@ -40,8 +41,9 @@
       <time id="duration">00:00</time>
     </div>
     <div class="now">
-      <button id="playing" title="歌曲信息"></button>
+      <div class="song-main" id="playing"></div>
       <button id="like" title="收藏"></button>
+      <button id="discover" data-icon="similar" title="听相似歌曲">相似</button>
     </div>
     <div class="controls">
       <button id="mode" title="播放模式"></button>

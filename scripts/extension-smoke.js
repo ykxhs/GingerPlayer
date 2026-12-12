@@ -130,6 +130,70 @@ async function verifyLibrary(page, catalog) {
   await page.waitFor(`document.querySelectorAll('.song').length === ${catalog.tracks.length}`, 'the complete song library');
 }
 
+async function verifyArtists(page, catalog, screenshotPrefix) {
+  const artist = '梁静茹';
+  const songs = catalog.tracks.filter(track => track.artist === artist).map(track => track.title);
+  assert.ok(songs.length > 1);
+  const card = `.artist-card[data-artist="${artist}"]`;
+  const profile = `document.querySelector('.artist-hero')?.innerText.includes(${JSON.stringify(artist)}) &&
+    ${JSON.stringify(songs)}.every(title => [...document.querySelectorAll('.song')].some(row =>
+      row.innerText.includes(title) && row.querySelector('[data-action="play"]')))`;
+  const capture = async name => {
+    assert.ok(await page.evaluate('document.documentElement.scrollWidth <= innerWidth && document.querySelector("#main").scrollWidth <= document.querySelector("#main").clientWidth + 1'),
+      name + ' has horizontal overflow');
+    if (screenshotPrefix !== null) await page.screenshot(screenshotPrefix + name);
+  };
+  await page.click('#nav [data-page="artists"]');
+  await page.waitFor(`!!document.querySelector('${card}')`, 'the artist index');
+  await capture('artists');
+  await page.click(card);
+  await page.waitFor(profile, 'the artist profile and playable tracks');
+  await capture('artist');
+
+  const firstRow = await page.evaluate(`document.querySelector('.song [data-action="similar"]')?.closest('.song').innerText`);
+  const source = songs.find(title => firstRow?.includes(title));
+  assert.ok(source, 'The artist track should offer similar songs');
+  await page.click('.song [data-action="similar"]');
+  await page.waitFor("!!document.querySelector('.similar-songs .song .reason')", 'similar songs and recommendation reasons');
+  const recommendations = await page.evaluate(`[...document.querySelectorAll('.similar-songs .song')].map(row => ({
+    title: row.querySelector('.play-song b')?.textContent,
+    reason: row.querySelector('.reason')?.innerText.trim(),
+    playable: !!row.querySelector('[data-action="play"]:not(:disabled)')
+  }))`);
+  const titles = recommendations.map(({ title, reason, playable }) => {
+    assert.ok(reason && playable, 'Every recommendation should give a reason and a play action');
+    const track = catalog.tracks.find(item => item.title === title);
+    assert.ok(track, 'Unknown recommendation: ' + title);
+    assert.notEqual(track.title, source, 'Recommendations should exclude the source track');
+    return track.title;
+  });
+  assert.equal(new Set(titles).size, titles.length, 'Duplicate recommendations');
+  await capture('similar');
+  await page.click('[data-action="back"]');
+  await page.waitFor(profile, 'returning from recommendations to the artist');
+
+  await verifyLibrary(page, catalog);
+  await page.evaluate(`[...document.querySelectorAll('.song')].find(row =>
+    row.innerText.includes(${JSON.stringify(songs[0])})).querySelector('[data-action="artist"]').click()`);
+  await page.waitFor(profile, 'opening the artist from a song row');
+  await verifyLibrary(page, catalog);
+  const duet = '.song:has([data-artist="飞轮海"])';
+  const credit = duet + ' [data-artist="S.H.E"]';
+  await page.evaluate(`(() => {
+    const button = document.querySelector('${credit}');
+    button.scrollIntoView({block:'center'});
+    const rect = button.getBoundingClientRect();
+    if (!button.contains(document.elementFromPoint(rect.left + 2, rect.top + 2))) throw new Error('Artist button is blocked');
+    button.click();
+  })()`);
+  await page.waitFor(`document.querySelector('.artist-hero h1')?.innerText === 'S.H.E' &&
+    document.querySelector('.related-artists [data-artist="飞轮海"]') && document.querySelector('${duet}')`, 'collaboration credits');
+  await page.click('[data-action="back"]');
+  await page.waitFor(`document.querySelectorAll('.song').length === ${catalog.tracks.length} && document.querySelector('#main').scrollTop > 0`,
+    'returning to the scrolled library');
+  console.log(`PASS ${artist} artist profile, ${titles.length} explained recommendations and return navigation`);
+}
+
 async function verifyPopup(send, url, screenshots) {
   const catalog = JSON.parse(readFileSync(join(extensionRoot, 'src/data/catalog.json'), 'utf8'));
   const loaded = `document.querySelectorAll('.album').length === ${catalog.playlists.length}`;
@@ -139,6 +203,7 @@ async function verifyPopup(send, url, screenshots) {
     await full.screenshot('home');
     await verifyLibrary(full, catalog);
     await full.screenshot('library');
+    await verifyArtists(full, catalog, '');
     await full.close();
   }
 
@@ -154,6 +219,7 @@ async function verifyPopup(send, url, screenshots) {
   await popup.click('.album .open-album');
   await popup.waitFor("document.querySelectorAll('.song').length > 0", 'playlist songs');
   await verifyLibrary(popup, catalog);
+  await verifyArtists(popup, catalog, screenshots ? 'popup-' : null);
   await popup.evaluate(`(() => {
     const search = document.querySelector('#search');
     search.value = '梁静茹';
@@ -165,6 +231,10 @@ async function verifyPopup(send, url, screenshots) {
     [...document.querySelectorAll('.song')].every(song => song.innerText.includes('梁静茹'))`, 'local artist search');
   console.log(`PASS ${catalog.playlists.length} playlists, ${catalog.tracks.length} songs and local search`);
 
+  await popup.click('.artist-card[data-artist="梁静茹"]');
+  await popup.waitFor("!!document.querySelector('.artist-hero')", 'artist from local search');
+  await popup.click('[data-action="back"]');
+  await popup.waitFor("document.querySelector('#search').value === '梁静茹' && document.querySelector('.song .favorite')", 'restoring local search');
   await popup.click('.song .favorite');
   await popup.waitFor(`chrome.storage.local.get('gingerPlayerState')
     .then(data => data.gingerPlayerState?.favoriteIds?.length === 1)`, 'the saved favorite');
@@ -183,6 +253,8 @@ async function verifyPopup(send, url, screenshots) {
   await popup.waitFor(`document.querySelectorAll('.song').length === 1 &&
     document.querySelector('.song').innerText.includes('收藏歌曲测试') &&
     document.querySelector('.song').innerText.includes('歌手测试')`, 'edited credits in favorites');
+  await popup.click('.song [data-action="artist"]');
+  await popup.waitFor("document.querySelector('.artist-hero h1')?.innerText === '歌手测试' && document.querySelector('.song')?.innerText.includes('收藏歌曲测试')", 'reindexed local artist edit');
   console.log('PASS favorite and edited title/artist');
   await popup.click('#nav [data-page="home"]');
   await popup.click('.open-album');
@@ -247,6 +319,22 @@ async function verifyPlayback(popup, send, url) {
   await reopened.waitFor(`chrome.runtime.sendMessage({type:'GET_PLAYBACK_STATUS'}).then(r => r.status.currentTime >= ${next.duration - 3})`, 'seeking');
   await reopened.click('#toggle');
   await reopened.waitFor(`chrome.runtime.sendMessage({type:'GET_PLAYBACK_STATUS'}).then(r => r.status && !r.status.paused && r.status.trackId !== '${first.trackId}')`, 'advance after end');
+  const queue = () => reopened.evaluate(`chrome.storage.local.get('gingerPlayerState')
+    .then(data => data.gingerPlayerState.queue.map(t => t.id))`);
+  const before = await queue();
+  const seed = (await status(reopened)).trackId;
+  await reopened.click('#discover');
+  await reopened.waitFor("!!document.querySelector('.similar-songs .song')", 'recommendations for the playing song');
+  const expected = await reopened.evaluate("document.querySelectorAll('.similar-songs .song').length");
+  assert.deepEqual(await queue(), before);
+  await reopened.click('[data-action="playAll"]');
+  await reopened.waitFor(`chrome.runtime.sendMessage({type:'GET_PLAYBACK_STATUS'}).then(r =>
+    r.status && !r.status.paused && r.status.currentTime > 0.1 && r.status.trackId !== '${seed}')`, 'real recommended song playback');
+  const after = await queue();
+  assert.equal(after.length, expected);
+  assert.ok(!after.includes(seed) && after.every(id => /^catalog-song-\d+$/.test(id)));
+  assert.equal((await status(reopened)).trackId, after[0]);
+  console.log('PASS recommended playback with ' + after.length + ' curated songs, excluding the seed');
   await reopened.evaluate("chrome.runtime.sendMessage({type:'CLEAR_QUEUE'})");
   console.log('PASS pause, seek, resume and automatic transition to the next track');
 }

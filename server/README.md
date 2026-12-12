@@ -6,6 +6,8 @@
 
 Worker 在首页响应中附带公开曲库，浏览器收到后即可筛选、排序和分页。数据库暂时不可用时，首页会显示内置曲库和重新连接按钮。分享链接可以包含 `playlist`、`page`、`size` 和 `sort`，例如 [每页 10 首，按歌手排序的第 2 页](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?size=10&sort=artist&page=2)。搜索词保存在链接的 `#q=` 片段中，打开链接时不会随网页请求发送到服务器。
 
+公开页面支持[歌手索引](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?artists=1)、[单个歌手](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?artist=梁静茹)和[相似歌曲](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?song=3)链接。网页和插件使用[同一个推荐模块](../src/core/discovery.js)，按歌手、歌单和曲风标签从已有曲目中筛选。构建时自动复制此模块，更新推荐逻辑后请重新构建网页和扩展。
+
 ## 预览网页
 
 在 `server/` 中使用 Node.js 24 执行 `npm run build:public`，再通过本地 HTTP 服务打开 `.wrangler/public/`。这个目录只包含公开网页和内置曲库，可用于静态托管。播放和视频封面仍需联网。

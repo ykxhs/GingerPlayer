@@ -5,7 +5,7 @@
 <p align="center">在 Chrome 里听 B 站的歌。关掉弹窗，音乐继续。</p>
 
 <p align="center">
-  <a href="https://github.com/ykxhs/GingerPlayer/raw/refs/heads/main/downloads/GingerPlayer.zip"><strong>下载播放器 v0.3.0 · ZIP</strong></a>　·　
+  <a href="https://github.com/ykxhs/GingerPlayer/raw/refs/heads/main/downloads/GingerPlayer.zip"><strong>下载播放器 v0.4.0 · ZIP</strong></a>　·　
   <a href="https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/">在线选歌</a>　·　
   <a href="docs/catalog.md">曲目表</a>　·　
   <a href="https://github.com/ykxhs/GingerPlayer/issues/new/choose">推荐歌曲或反馈问题</a>
@@ -30,6 +30,8 @@
 
 **搜一首歌。** 输入「梁静茹」或「可惜不是你」，曲库会立即给出匹配结果。想找其他版本，再点「搜 B 站」。按回车也会提交搜索。支持粘贴 BV 号、av 号和完整视频链接。
 
+**跟着歌手听。** 点「歌手」或歌曲旁的歌手名，查看收录作品、相关歌单和合作歌手。比如《新窝》可以从 [S.H.E](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?artist=S.H.E) 和[飞轮海](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?artist=飞轮海)的主页找到。
+
 **留住喜欢的版本。** 点爱心收藏，或点「···」将歌曲加入自己的歌单。点「保存歌单」会得到独立副本，可以改名、增删曲目。刷新精选曲库不会覆盖个人歌单。
 
 **只听一段。** 在完整视频链接或 BV 号后加上 `#00:15-01:45`，回车后点结果，就能从第 15 秒听到 1 分 45 秒。多分 P 链接可以保留 `?p=2`。
@@ -38,13 +40,23 @@
 
 <br clear="right">
 
+## 从一首歌接着听
+
+打开[梁静茹的主页](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?artist=梁静茹)，点《可惜不是你》旁的[「相似」](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?song=3)，可以接着听《勇气》，也能发现同一张歌单里的其他作品。歌手页和推荐页的链接都可以分享。
+
+![梁静茹的歌手主页，含收录歌曲、歌单和其他歌手](docs/artist.png)
+
+在插件中，点歌曲旁的「相似」或播放栏的波形图标查看推荐，当前播放不受影响。点「播放推荐」会用推荐歌曲替换队列，想保留队列就点单首歌旁的加号。点推荐页顶部的封面，会从原曲开始接着播。
+
+推荐只从精选曲库挑选，优先考虑同歌手、共同歌单和曲风标签。每首都有推荐理由，不需要上传播放历史。外部歌曲没有合适的匹配时，播放器会提示你浏览其他歌手。
+
 ## 曲库和音源
 
 [打开云端曲库](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/) 可以先搜歌、查看视频来源，点播放会在 B 站打开原视频。选中歌单后复制地址就能分享，例如[银幕与游戏原声](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?playlist=cinema)。如果网页暂时打不开，也可直接使用插件内置曲库。
 
 「全部歌曲」默认每页 20 首，可改为 10 或 50 首。按 `/` 搜索整个列表，或按歌名、歌手、时长排序。想看最近加了哪些歌，可以选[最新收录](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?sort=latest)。列表上下都能翻页，底部可输入页码跳转。点「分享」会复制包含当前歌单、搜索词、排序和页码的链接。
 
-内置 [8 张歌单与 59 首歌曲](docs/catalog.md)，其中 58 首来自 [JLRS-LeoFM](https://space.bilibili.com/3493093607213343/)，另 1 首来自十月Free-music。歌曲信息随扩展安装，播放时向哔哩哔哩请求音频。点击右上角的刷新图标可以更新曲库。更新失败时仍可浏览和搜索本地曲目。
+从[歌手索引](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?artists=1)可以浏览 38 位歌手和组合。内置 [8 张歌单与 59 首歌曲](docs/catalog.md)，其中 58 首来自 [JLRS-LeoFM](https://space.bilibili.com/3493093607213343/)，另 1 首来自十月Free-music。歌曲信息随扩展安装，播放时向哔哩哔哩请求音频。点击右上角的刷新图标可以更新曲库。更新失败时仍可浏览和搜索本地曲目。
 
 歌名、歌手与 UP 主、视频原名分开显示。外部搜索结果会尝试从视频标题中识别歌曲。遇到误识别，点「··· → 歌曲信息与编辑」就能查看原视频并修正本机显示。
 

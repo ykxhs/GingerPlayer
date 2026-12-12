@@ -12,19 +12,42 @@ export function catalogTracks(tracks) {
 export function readView(href) {
   const url = new URL(href);
   const size = Number(url.searchParams.get('size'));
+  const page = Number(url.searchParams.get('page'));
   const sort = url.searchParams.get('sort');
+  const id = url.searchParams.get('song');
+  const song = /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)) ? Number(id) : 0;
+  const artist = song ? '' : (url.searchParams.get('artist') || '').trim().slice(0, 120);
+  const artists = !song && !artist && url.searchParams.get('artists') === '1';
   return {
-    playlist: url.searchParams.get('playlist') || '',
-    page: Number(url.searchParams.get('page')),
+    song, artist, artists,
+    playlist: song || artist || artists ? '' : url.searchParams.get('playlist') || '',
+    page: Number.isSafeInteger(page) && page > 0 ? page : 1,
     size: pageSizes.includes(size) ? size : 20,
     sort: sorts.includes(sort) ? sort : 'default',
     query: (new URLSearchParams(url.hash.slice(1)).get('q') || '').slice(0, 120)
   };
 }
 
-export function viewUrl(href, { playlist, page, size, sort, query }) {
+// Switching sections resets the list controls, but keeps the listener's page size.
+export function sectionView({ size }, target = {}) {
+  return { song: 0, artist: '', artists: false, playlist: '', page: 1, sort: 'default', query: '', size, ...target };
+}
+
+// Keep the explanation attached to its recording when the user filters or reorders suggestions.
+export function sectionTracks(view, discovery, byId, fallback) {
+  const artist = discovery.getArtist(view.artist);
+  const song = byId.get(view.song);
+  const reasons = new Map();
+  if (song) {
+    for (const { track, reason } of discovery.related(song)) reasons.set(track, reason);
+  }
+  return { artist, song, reasons, tracks: song ? [...reasons.keys()] : artist?.tracks || fallback };
+}
+
+export function viewUrl(href, { playlist, artist, artists, song, page, size, sort, query }) {
   const url = new URL(href);
-  const params = { playlist, page: page > 1 && page, size: size !== 20 && size, sort: sort !== 'default' && sort };
+  const params = { playlist, artist, artists: artists && 1, song,
+    page: page > 1 && page, size: size !== 20 && size, sort: sort !== 'default' && sort };
   for (const [key, value] of Object.entries(params)) {
     if (value) url.searchParams.set(key, value);
     else url.searchParams.delete(key);

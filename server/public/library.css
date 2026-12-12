@@ -60,11 +60,134 @@ button, input { background: none; border: 0; padding: 0; }
 main { padding-block: 36px 68px; }
 h1, h2 { font-size: 24px; letter-spacing: -0.5px; }
 
+#browseNav, #openArtists, #backToLibrary, #profilePlay, #relatedPlaylists, #relatedPlaylists a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#browseNav { justify-content: space-between; margin-bottom: 18px; }
+#openArtists, #backToLibrary { font-size: 14px; font-weight: 600; color: var(--violet); }
+#openArtists { padding: 8px 14px; border-radius: 20px; background: #eeebfc; }
+#openArtists:hover { background: #e5ddff; }
+#backToLibrary { min-height: 36px; color: #585a6f; }
+#backToLibrary:hover, #relatedPlaylists a:hover { color: var(--violet); }
+#artistHeading, #profileHeading { outline: none; }
+#artistCount { color: var(--muted); font-size: 14px; }
+#noArtists { margin: 50px auto; color: var(--muted); text-align: center; }
+#resetArtistQuery { color: var(--violet); }
+.artist-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(202px, 1fr));
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.artist-cards a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: white;
+}
+
+.artist-cards a:hover { border-color: #c5b9ef; }
+.artist-cards strong { font-size: 15px; overflow-wrap: anywhere; }
+.artist-cards small { color: var(--muted); }
+.artist-cards a > span {
+  grid-row: 1 / 3;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #fce6ed;
+  color: #b5395f;
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.artist-cards a:nth-child(4n+2) > span { color: #6346a2; background: #eee9ff; }
+.artist-cards a:nth-child(4n+3) > span { color: #327170; background: #e0f1ee; }
+.artist-cards a:nth-child(4n) > span { color: #996227; background: #fbefd9; }
+#moreArtists { margin-top: 30px; }
+#moreArtists h2 { font-size: 19px; }
+#relatedArtists { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 14px; }
+#profile { margin-bottom: 28px; }
+.profile-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 28px;
+  align-items: center;
+  padding: 24px 30px;
+  border-radius: 20px;
+  background: linear-gradient(112deg, #fde7ec, #f6effa 54%, #eae6fb);
+}
+
+.sleeve { position: relative; padding-right: 40px; }
+.sleeve img {
+  display: block;
+  object-fit: cover;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 6px 15px #491f441f;
+  position: relative;
+}
+
+.sleeve::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 4%;
+  height: 92%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, #e57091 22%, transparent 23%),
+    repeating-radial-gradient(circle, transparent 0 2px, #fff1 2px 3px),
+    conic-gradient(#1b1624, #55465f 15%, #201a2a 30%, #352d42 65%, #1b1624);
+}
+
+.profile-copy { overflow-wrap: anywhere; }
+#profileType { font-size: 13px; font-weight: 600; color: var(--violet); }
+#profileHeading { font-size: 30px; line-height: 1.25; margin: 5px 0 8px; }
+#profileByline { font-size: 14px; }
+#profileSource { margin-top: 6px; color: #676579; font-size: 13px; }
+#profilePlay {
+  justify-content: center;
+  padding: 11px 18px;
+  border-radius: 24px;
+  color: white;
+  background: #cf3158;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#profilePlay::before { content: ""; border: 5px solid transparent; border-left: 8px solid; border-right: 0; }
+#profilePlay:hover { background: #b51c45; }
+#relatedShelf { display: flex; align-items: center; gap: 16px; margin-top: 18px; }
+#relatedShelf h2 { font-size: 15px; flex-shrink: 0; }
+#relatedPlaylists { flex-wrap: wrap; min-width: 0; }
+#relatedPlaylists a {
+  max-width: 100%;
+  padding: 4px 12px 4px 4px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+#relatedPlaylists :is(img, [data-art]) { width: 28px; height: 28px; border-radius: 7px; object-fit: cover; }
+
 #playlists {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
-  margin: 18px 0 36px;
+  margin: 0 0 36px;
 }
 
 #playlists button {
@@ -215,7 +338,7 @@ h1, h2 { font-size: 24px; letter-spacing: -0.5px; }
 .position { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .columns, li {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1.4fr) minmax(0, .85fr) minmax(0, 1fr) 58px 34px;
+  grid-template-columns: 34px minmax(0, 1.4fr) minmax(0, .85fr) minmax(0, 1fr) 50px 44px 34px;
   align-items: center;
   gap: 20px;
   padding-inline: 18px;
@@ -240,7 +363,12 @@ li:hover { background: #f6f4fd; }
 .song { gap: 14px; min-width: 0; }
 .song strong { font-weight: 600; }
 .song img { object-fit: cover; border-radius: 9px; background: #f0eef6; }
+.song .reason { font-size: 12px; color: var(--violet); white-space: normal; overflow-wrap: anywhere; margin-top: 3px; }
 .song .mobile-artist { display: none; }
+.similar { color: var(--violet); padding: 8px 0; text-align: center; font-size: 13px; border-radius: 10px; }
+.similar:hover { background: #e9e3fd; }
+.artist a, .mobile-artist a, #profileByline a { color: #5d4b85; }
+.artist a:hover, .mobile-artist a:hover, #profileByline a:hover { color: #bd204b; text-decoration: underline; }
 .artist, details, .duration, .mobile-artist {
   color: var(--muted);
   font-size: 14px;
@@ -275,6 +403,15 @@ summary { cursor: pointer; }
 
 @media (max-width: 1080px) {
   #playlists { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .columns, li { gap: 10px; padding-inline: 12px; }
+}
+
+@media (min-width: 701px) and (max-width: 900px) {
+  #relatedArtists { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .columns, li { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) 42px 34px 34px; }
+  .columns span:first-child, .position { display: none; }
+  .song { gap: 8px; }
+  .song strong { font-size: 14px; }
 }
 
 @media (max-width: 700px) {
@@ -286,7 +423,25 @@ summary { cursor: pointer; }
   .install { padding: 7px 12px; font-size: 13px; }
   h1, h2 { font-size: 21px; }
   main { padding-block: 24px 36px; }
-  #playlists { gap: 10px; margin: 12px 0 28px; }
+  #browseNav { margin-bottom: 12px; }
+  #openArtists { padding: 7px 11px; font-size: 13px; }
+  .artist-cards, #relatedArtists { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  .artist-cards a { column-gap: 8px; padding: 9px; border-radius: 12px; }
+  .artist-cards strong { font-size: 13px; }
+  .artist-cards a > span { width: 35px; height: 35px; font-size: 15px; }
+  .artist-cards small { font-size: 12px; }
+  .profile-header { grid-template-columns: auto minmax(0, 1fr); gap: 14px; padding: 16px; }
+  .sleeve { padding-right: 19px; }
+  .sleeve img { width: 68px; height: 68px; border-radius: 9px; }
+  #profileHeading { font-size: 21px; }
+  #profileByline { font-size: 13px; }
+  #profileSource { font-size: 12px; }
+  #profilePlay { grid-column: 1 / -1; font-size: 13px; }
+  #relatedShelf { display: block; margin-top: 14px; }
+  #relatedPlaylists { gap: 6px; margin-top: 8px; }
+  #relatedPlaylists a { font-size: 12px; gap: 6px; }
+  #profile { margin-bottom: 20px; }
+  #playlists { gap: 10px; margin: 0 0 28px; }
   #playlists button { gap: 8px; padding: 8px; border-radius: 13px; }
   #playlists img, [data-art] { width: clamp(38px, 11vw, 64px); border-radius: 7px; }
   #playlists strong { font-size: 13px; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
@@ -307,13 +462,14 @@ summary { cursor: pointer; }
   #pageRange, #pageJump { font-size: 13px; }
   #pageJump input { width: 42px; }
   #pageJump button { padding-inline: 8px; }
-  li { grid-template-columns: minmax(0, 1fr) 34px; gap: 3px 10px; padding-inline: 12px; }
-  .play { grid-column: 2; grid-row: 1; }
-  .duration { grid-column: 2; grid-row: 2; text-align: center; font-size: 11px; }
+  li { grid-template-columns: minmax(0, 1fr) 34px 34px; gap: 3px 8px; padding-inline: 12px; }
+  .similar { grid-column: 2; grid-row: 1; }
+  .play { grid-column: 3; grid-row: 1; }
+  .duration { grid-column: 3; grid-row: 2; text-align: center; font-size: 11px; }
   .song { gap: 12px; }
   .song-info strong { white-space: normal; overflow-wrap: anywhere; }
-  .song .mobile-artist { display: block; font-size: 13px; }
-  details { grid-column: 1; padding-left: 60px; font-size: 12px; }
+  .song .mobile-artist { display: block; font-size: 13px; white-space: normal; }
+  details { grid-column: 1 / 3; padding-left: 60px; font-size: 12px; }
 }
 @media (max-width: 375px) {
   #share span { position: absolute; clip-path: inset(50%); }

@@ -8,6 +8,7 @@
     <title>精选曲库 · GingerPlayer</title>
     <link rel="icon" href="icon-48.png">
     <link rel="modulepreload" href="pagination.js">
+    <link rel="modulepreload" href="discovery.js">
     <link rel="preload" as="image" href="playlist-art.png" fetchpriority="low">
     <link rel="stylesheet" href="library.css">
     <script type="module" src="library.js"></script>
@@ -23,9 +24,51 @@
     <main>
       <!-- library-data -->
       <p id="offline" role="status" hidden>暂时无法更新，当前显示内置曲库。<button id="refreshCatalog" type="button">重新连接</button></p>
-      <section id="featured" aria-labelledby="playlistHeading" hidden>
+      <div id="browseNav" hidden>
         <h1 id="playlistHeading">精选歌单</h1>
+        <a id="backToLibrary" data-route href="./" hidden>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m11 5-7 7 7 7M4 12h16"/></svg>
+          <span>返回曲库</span>
+        </a>
+        <a id="openArtists" data-route href="?artists=1">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <circle cx="10" cy="7" r="4"/><path d="M3 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 7m1 4a6 6 0 0 1 3 5"/>
+          </svg>
+          歌手索引
+        </a>
+      </div>
+      <section id="featured" aria-labelledby="playlistHeading" hidden>
         <div id="playlists"></div>
+      </section>
+      <section id="artistIndex" aria-labelledby="artistHeading" hidden>
+        <div class="song-heading">
+          <div class="section-title">
+            <h1 id="artistHeading" tabindex="-1">歌手索引</h1>
+            <span id="artistCount" role="status"></span>
+          </div>
+          <label class="search">
+            <span class="sr-only">搜索歌手</span>
+            <input id="artistQuery" type="search" placeholder="搜索歌手" maxlength="120" aria-keyshortcuts="/" autocomplete="off">
+          </label>
+        </div>
+        <div id="artistList" class="artist-cards"></div>
+        <p id="noArtists" hidden>未找到歌手，试试其他关键词。<button id="resetArtistQuery" type="button">清空搜索</button></p>
+      </section>
+      <section id="profile" aria-labelledby="profileHeading" hidden>
+        <div class="profile-header">
+          <div class="sleeve"><img alt="" width="120" height="120" referrerpolicy="no-referrer"></div>
+          <div class="profile-copy">
+            <span id="profileType"></span>
+            <h1 id="profileHeading" tabindex="-1"></h1>
+            <div id="profileByline"></div>
+            <div id="profileSource"></div>
+          </div>
+          <a id="profilePlay" target="_blank" rel="noopener noreferrer">在 B 站播放</a>
+        </div>
+        <div id="relatedShelf">
+          <h2>相关歌单</h2>
+          <div id="relatedPlaylists"></div>
+        </div>
       </section>
       <section id="catalog" aria-labelledby="songHeading">
         <div class="song-heading">
@@ -83,6 +126,10 @@
           <button id="clearSearch" type="button" hidden>清空搜索</button>
           <button id="retry" type="button" hidden>重新加载</button>
         </div>
+        <aside id="moreArtists" aria-labelledby="moreArtistsHeading" hidden>
+          <h2 id="moreArtistsHeading">还可以听听</h2>
+          <div id="relatedArtists" class="artist-cards"></div>
+        </aside>
         <div id="notice" role="status" hidden></div>
       </section>
     </main>
@@ -94,6 +141,7 @@
           <div class="song-info">
             <strong></strong>
             <span class="mobile-artist"></span>
+            <span class="reason" hidden></span>
           </div>
         </div>
         <span class="artist"></span>
@@ -102,6 +150,7 @@
           <div class="source"></div>
         </details>
         <span class="duration"></span>
+        <a class="similar" data-route>相似</a>
         <a class="play" target="_blank" rel="noopener noreferrer"></a>
       </li>
     </template>

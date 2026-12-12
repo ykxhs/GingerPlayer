@@ -1,4 +1,13 @@
-# GingerPlayer 0.3.0
+# GingerPlayer 0.4.0
+
+- 在「歌手」里浏览 38 位歌手和组合，查看收录作品、歌单和相关歌手。合唱中的每位歌手都能单独打开。
+- 点歌曲旁的「相似」或播放栏里的波形图标，就能看到来自精选曲库的推荐和理由。可以一键播放推荐，也可以只追加喜欢的歌。
+- 搜索后打开歌手主页，点返回可以继续浏览之前的搜索结果。本机修改过的歌名和歌手也会用于推荐。
+- 云端曲库增加了[歌手索引](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?artists=1)和[可分享的推荐页](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?song=3)。网页仍可直接打开 B 站原视频。
+
+已有用户请解压并覆盖原扩展文件夹，再到 `chrome://extensions` 重新加载 GingerPlayer。保留原安装即可保留收藏和个人歌单。
+
+## GingerPlayer 0.3.0
 
 - 打开弹窗即可看到 8 张歌单封面，在完整播放器里还可以并排浏览个人歌单。
 - 内置曲库收录 59 首歌。先在本机按歌手、歌名、BV 号或 UP 主匹配，需要更多版本时再搜 B 站。

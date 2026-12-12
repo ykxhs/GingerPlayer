@@ -98,9 +98,9 @@ test('popup has distinct views, browsable playlists, search and keyboard-accessi
   const html = readText('popup.html');
   assert.match(html, /lang="zh-CN"/);
   const pages = Array.from(html.matchAll(/data-page="(\w+)"/g), (match) => match[1]);
-  assert.deepEqual(pages, ['home', 'library', 'favorites', 'recent', 'queue']);
+  assert.deepEqual(pages, ['home', 'library', 'artists', 'favorites', 'recent', 'queue']);
   assert.doesNotMatch(html, /<select\b/);
-  for (const id of ['expand', 'refresh', 'backup', 'current', 'toggle', 'next', 'prev', 'mode', 'search', 'progress', 'volume']) {
+  for (const id of ['expand', 'refresh', 'backup', 'current', 'toggle', 'next', 'prev', 'mode', 'search', 'progress', 'volume', 'discover']) {
     assert.match(html, new RegExp('id="' + id + '"[^>]+(?:title|aria-label)="[^"]+"'));
   }
   assert.ok(existsSync(join(rootPath, 'assets/playlist-art.png')));

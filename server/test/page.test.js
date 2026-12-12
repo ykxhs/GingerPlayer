@@ -110,6 +110,14 @@ test('public library displays playlists and search without exposing management c
   assert.match(home, /id="paginationTop"/);
   assert.match(home, /id="paginationBottom"/);
   assert.match(home, /id="pageJump"/);
+  assert.match(home, /id="openArtists"[^>]*href="\?artists=1"/);
+  assert.match(home, /id="artistQuery" type="search"/);
+  assert.match(home, /id="backToLibrary"/);
+  assert.match(home, /id="relatedPlaylists"/);
+  assert.match(home, /id="relatedArtists"/);
+  assert.match(home, /id="profilePlay"[^>]*rel="noopener noreferrer"/);
+  assert.match(home, /class="similar" data-route/);
+  assert.match(home, /class="reason" hidden/);
 });
 
 test('single-song videos render as compact cards', async () => {

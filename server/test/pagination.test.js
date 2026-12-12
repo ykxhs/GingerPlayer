@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import catalog from '../../src/data/catalog.json' with { type: 'json' };
-import { catalogTracks, pageNumbers, readView, songPage, viewUrl } from '../public/pagination.js';
+import { createDiscovery, splitArtists } from '../../src/core/discovery.js';
+import { catalogTracks, pageNumbers, readView, sectionTracks, sectionView, songPage, viewUrl } from '../public/pagination.js';
 
 const base = 'https://example.com/';
 const defaults = readView(base);
@@ -64,7 +65,7 @@ test('sorts across the whole list and keeps playlist order intact when restoring
 });
 
 test('view URLs retain the selected playlist, page, size and sort with search terms kept local', () => {
-  const state = { page: 2, sort: 'artist', size: 10, query: '歌曲 #1 & R+B', playlist: 'cinema' };
+  const state = { ...defaults, page: 2, sort: 'artist', size: 10, query: '歌曲 #1 & R+B', playlist: 'cinema' };
   const url = viewUrl(base, state);
   assert.equal(new URL(url).searchParams.has('q'), false);
   assert.deepEqual(readView(url), state);
@@ -76,6 +77,57 @@ test('view URLs retain the selected playlist, page, size and sort with search te
     assert.equal(options.sort, 'default');
     assert.equal(page(options).current, 1);
   }
+});
+
+test('artist index, artist and recommendation links clear unrelated view state and round-trip', () => {
+  const start = base + '?playlist=cinema&page=2&sort=title&size=10#q=OST';
+  let href = start;
+  for (const target of [{ artists: true }, { artist: 'Simon & Garfunkel' }, { song: 3 }, { artist: '梁静茹' }, {}]) {
+    const view = sectionView(readView(href), target);
+    href = viewUrl(href, view);
+    assert.deepEqual(readView(href), { ...defaults, size: 10, ...target });
+    assert.equal(new URL(href).hash, '');
+  }
+  assert.equal(href, base + '?size=10');
+  const filtered = { ...defaults, artist: 'S.H.E', sort: 'duration', query: '中国话', size: 50 };
+  assert.deepEqual(readView(viewUrl(start, filtered)), filtered);
+  assert.deepEqual(readView(viewUrl(href, readView(start))), readView(start));
+});
+
+test('song IDs must be positive safe integers and conflicting destinations cannot stack', () => {
+  for (const id of ['', '-3', '0', '1.5', '1e3', 'Infinity', '9007199254740992', 'NaN']) {
+    assert.equal(readView(base + '?song=' + id).song, 0);
+  }
+  const stacked = base + '?playlist=cinema&artists=1&artist=S.H.E&song=3';
+  assert.equal(viewUrl(stacked, readView(stacked)), base + '?song=3');
+  assert.equal(readView(base + '?artist=AC%2FDC').artist, 'AC/DC');
+});
+
+test('both credited singers open the duet and each suggestion retains its own reason after sorting', () => {
+  const tracks = catalogTracks(catalog.tracks);
+  const discovery = createDiscovery(tracks, catalog.playlists);
+  const byId = new Map(tracks.map((track) => [track.songId, track]));
+  const resolve = (target) => sectionTracks(sectionView(defaults, target), discovery, byId, tracks);
+  const duet = tracks.find((track) => splitArtists(track.artist).length === 2 &&
+    catalog.playlists.some((list) => list.songIds.includes(track.songId)));
+  for (const name of splitArtists(duet.artist)) {
+    const profile = resolve({ artist: name });
+    assert.equal(profile.artist.name, name);
+    assert.ok(profile.tracks.includes(duet));
+    assert.ok(profile.artist.playlists.length);
+    const others = discovery.relatedArtists(profile.artist);
+    assert.ok(others.length && others.length <= 4);
+    assert.ok(!others.includes(profile.artist));
+  }
+  const picks = resolve({ song: duet.songId });
+  assert.equal(picks.song, duet);
+  assert.ok(picks.tracks.length && !picks.tracks.includes(duet));
+  const expected = discovery.related(duet);
+  for (const track of page({ sort: 'title' }, picks.tracks).items) {
+    assert.equal(picks.reasons.get(track), expected.find((pick) => pick.track === track).reason);
+  }
+  assert.equal(resolve({ song: 999999 }).tracks, tracks);
+  assert.equal(resolve({ artist: 'missing singer' }).tracks, tracks);
 });
 
 test('the compact page selector stays bounded and exposes the active and boundary pages', () => {
