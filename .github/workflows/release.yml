@@ -1,0 +1,44 @@
+name: Publish GingerPlayer
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm run check
+      - run: npm test
+      - name: Check the tag and the packaged extension
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./manifest.json').version")"
+          unzip -q downloads/GingerPlayer.zip -d "$RUNNER_TEMP/player"
+          for path in manifest.json popup.html offscreen.html assets src rules; do
+            diff -r "$path" "$RUNNER_TEMP/player/$path"
+          done
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish the verified ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo '下载下方的 **GingerPlayer.zip**，解压后在 Chrome 扩展管理页加载。' > "$RUNNER_TEMP/release.md"
+          echo >> "$RUNNER_TEMP/release.md"
+          sed 's|(../README.md)|(https://github.com/ykxhs/GingerPlayer#readme)|g; s|(catalog.md)|(https://github.com/ykxhs/GingerPlayer/blob/main/docs/catalog.md)|g' docs/changes.md >> "$RUNNER_TEMP/release.md"
+          gh release create "$GITHUB_REF_NAME" downloads/GingerPlayer.zip --verify-tag --title "GingerPlayer $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release.md"

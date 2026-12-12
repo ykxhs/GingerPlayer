@@ -1,7 +1,7 @@
 const STORAGE_KEY = 'gingerPlayerState';
 let memoryState = null;
 
-export async function loadState(fallbackState) {
+export async function loadState(fallbackState, { strict = false } = {}) {
   const storage = getChromeStorage();
   if (!storage) return normalizeStoredState(memoryState, fallbackState);
 
@@ -9,6 +9,7 @@ export async function loadState(fallbackState) {
     const result = await storage.get(STORAGE_KEY);
     return normalizeStoredState(result[STORAGE_KEY], fallbackState);
   } catch {
+    if (strict) throw new Error('无法读取本地音乐库，已停止操作以保护歌单，请重试');
     return normalizeStoredState(memoryState, fallbackState);
   }
 }
@@ -16,12 +17,13 @@ export async function loadState(fallbackState) {
 export async function saveState(state) {
   memoryState = state;
   const storage = getChromeStorage();
-  if (!storage) return;
+  if (!storage) return true;
 
   try {
     await storage.set({ [STORAGE_KEY]: state });
+    return true;
   } catch {
-    // Keep the in-memory copy when Chrome storage is temporarily unavailable.
+    return false;
   }
 }
 

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>管理曲库 · GingerPlayer</title>
+    <meta name="robots" content="noindex,nofollow">
+    <link rel="icon" href="icon-48.png">
+    <link rel="stylesheet" href="app.css?v=20261124">
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./">
+        <img src="icon-48.png" alt="">
+        <div>
+          <strong>GingerPlayer</strong>
+          <span>返回公开曲库</span>
+        </div>
+      </a>
+      <label class="token-field">
+        <span>管理密钥</span>
+        <input id="adminToken" type="password" autocomplete="current-password" placeholder="新增或修改时需要">
+      </label>
+    </header>
+
+    <main class="workspace">
+      <section class="editor" aria-labelledby="editorTitle">
+        <div class="section-heading">
+          <div>
+            <p>曲目编辑</p>
+            <h1 id="editorTitle">添加视频歌曲</h1>
+          </div>
+          <button id="cancelEditButton" class="icon-button" type="button" title="取消编辑" aria-label="取消编辑" hidden>&times;</button>
+        </div>
+
+        <form id="songForm">
+          <div class="form-field">
+            <label for="bvid">视频编号</label>
+            <div class="video-id-row">
+              <input id="bvid" name="bvid" required placeholder="BV... 或 av...">
+              <button id="fetchMetadataButton" class="secondary-button" type="button">读取</button>
+            </div>
+            <span id="metadataStatus" class="field-status" role="status"></span>
+          </div>
+          <div id="metadataPreview" class="metadata-preview" hidden>
+            <img id="metadataCover" src="icon-48.png" alt="视频封面">
+            <div>
+              <strong id="metadataTitle"></strong>
+              <span id="metadataMeta"></span>
+            </div>
+          </div>
+          <label>视频标题<input id="videoTitle" name="videoTitle" maxlength="160" placeholder="B 站视频原名"></label>
+          <label>UP 主<input id="uploader" name="uploader" maxlength="120" placeholder="视频发布者"></label>
+          <label>封面地址<input id="cover" name="cover" type="url" placeholder="https://..."></label>
+          <div class="divider"></div>
+          <label>歌曲名称<input id="title" name="title" required maxlength="200" placeholder="歌曲名称"></label>
+          <label>歌手<input id="artist" name="artist" maxlength="120" placeholder="演唱者或演奏者"></label>
+          <div class="time-grid">
+            <label>开始时间<input id="startTime" name="startTime" inputmode="numeric" placeholder="0:00"></label>
+            <label>结束时间<input id="endTime" name="endTime" inputmode="numeric" placeholder="可不填"></label>
+            <label>排序<input id="sortOrder" name="sortOrder" type="number" min="0" step="1" value="0"></label>
+          </div>
+          <button id="saveButton" class="primary-button" type="submit">保存歌曲</button>
+        </form>
+      </section>
+
+      <section class="library" aria-labelledby="libraryTitle">
+        <div class="library-toolbar">
+          <div>
+            <p>已收录内容</p>
+            <h2 id="libraryTitle">视频与歌曲</h2>
+          </div>
+          <label class="search-field">
+            <span class="sr-only">筛选视频或歌曲</span>
+            <input id="filterInput" type="search" placeholder="筛选视频或歌曲">
+          </label>
+        </div>
+        <p id="status" class="status" role="status">正在读取曲目库...</p>
+        <section class="playlist-manager" aria-labelledby="playlistManagerTitle">
+          <div class="playlist-manager-heading">
+            <div>
+              <p>插件可直接导入</p>
+              <h3 id="playlistManagerTitle">云端歌单</h3>
+            </div>
+            <form id="playlistCreateForm" class="playlist-create-form">
+              <input id="playlistCreateName" maxlength="60" placeholder="新歌单名称" aria-label="新歌单名称" required>
+              <button class="secondary-button" type="submit">新建</button>
+            </form>
+          </div>
+          <div id="playlistEmpty" class="playlist-empty">还没有云端歌单</div>
+          <div id="playlistEditor" class="playlist-editor" hidden>
+            <div class="playlist-controls">
+              <select id="playlistSelect" aria-label="选择云端歌单"></select>
+              <button id="playlistDeleteButton" class="icon-button danger" type="button" title="删除歌单" aria-label="删除歌单">&times;</button>
+            </div>
+            <label class="playlist-name-field">歌单名称<input id="playlistName" maxlength="60"></label>
+            <div class="playlist-song-heading">
+              <label for="playlistSongFilter">选择歌曲</label>
+              <span id="playlistSongCount">0 首</span>
+            </div>
+            <input id="playlistSongFilter" class="playlist-song-filter" type="search" placeholder="按歌名、歌手或 BV 号查找">
+            <div id="playlistSongList" class="playlist-song-list"></div>
+            <button id="playlistSaveButton" class="primary-button" type="button">保存歌单</button>
+          </div>
+        </section>
+        <div id="videoList" class="video-list"></div>
+        <nav id="catalogPagination" class="catalog-pagination" aria-label="视频列表分页" hidden>
+          <button id="previousPageButton" type="button" title="上一页" aria-label="上一页">&#8249;</button>
+          <label class="page-jump">
+            <span class="sr-only">跳转到页</span>
+            <input id="pageInput" type="number" min="1" step="1" value="1" aria-label="当前页">
+            <span id="pageTotal">/ 1 页</span>
+          </label>
+          <button id="nextPageButton" type="button" title="下一页" aria-label="下一页">&#8250;</button>
+          <span id="pageSummary" class="page-summary"></span>
+        </nav>
+      </section>
+    </main>
+
+    <template id="emptyTemplate">
+      <div class="empty-state">
+        <strong>还没有收录歌曲</strong>
+        <span>从左侧添加第一条视频曲目</span>
+      </div>
+    </template>
+    <script type="module" src="app.js?v=20261124"></script>
+  </body>
+</html>

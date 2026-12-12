@@ -57,7 +57,7 @@ export function checkManifestReadiness(root = projectRoot) {
 
   return [
     result(manifest.manifest_version === 3 ? 'pass' : 'fail', 'manifest_version', String(manifest.manifest_version || 'missing')),
-    ...['storage', 'tabs', 'offscreen', 'declarativeNetRequestWithHostAccess'].map((permission) =>
+    ...['storage', 'offscreen', 'declarativeNetRequestWithHostAccess'].map((permission) =>
       result(permissions.includes(permission) ? 'pass' : 'fail', `permission ${permission}`, permission)
     ),
     ...['https://api.bilibili.com/*', 'https://www.bilibili.com/*', 'https://*.bilivideo.com/*'].map((host) =>

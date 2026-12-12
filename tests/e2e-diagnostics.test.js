@@ -90,13 +90,14 @@ test('diagnostics fail when required playback manifest settings are missing', ()
 
   assert.deepEqual(failures, [
     'manifest_version',
-    'permission tabs',
     'permission offscreen',
     'permission declarativeNetRequestWithHostAccess',
     'host permission https://www.bilibili.com/*',
     'host permission https://*.bilivideo.com/*'
   ]);
-});test('diagnostics pass when a Chrome candidate exists', () => {
+});
+
+test('diagnostics pass when a Chrome candidate exists', () => {
   const root = mkdtempSync(join(tmpdir(), 'ginger-diagnostics-'));
   const chromePath = join(root, 'chrome.exe');
   writeFileSync(chromePath, '');

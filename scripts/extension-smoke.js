@@ -1,13 +1,15 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { once } from 'node:events';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-const scriptPath = fileURLToPath(import.meta.url);
-const projectRoot = resolve(dirname(scriptPath), '..');
-const chromeExtensionPath = projectRoot.replaceAll('\\', '/');
-const chromePath = findChromePath();
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const extensionRoot = resolve(process.env.GINGER_EXTENSION_DIR || projectRoot);
 
 function findChromePath() {
   return [
@@ -22,163 +24,274 @@ function findChromePath() {
   ].filter(Boolean).find((candidate) => existsSync(candidate));
 }
 
-function launchChrome(userDataDir) {
-  if (!chromePath) throw new Error('Chrome executable not found; set CHROME_PATH to run extension smoke verification.');
+function connectDevTools(browser) {
+  const input = browser.stdio[3];
+  const output = browser.stdio[4];
+  const decoder = new StringDecoder('utf8');
+  const pending = new Map();
+  let text = '';
+  let nextId = 0;
 
-  const chromeArgs = [
-    ...(process.env.GINGER_CHROME_HEADLESS === '1' ? ['--headless=new'] : []),
+  output.on('data', (chunk) => {
+    text += decoder.write(chunk);
+    let boundary = text.indexOf('\0');
+    while (boundary !== -1) {
+      const reply = JSON.parse(text.slice(0, boundary));
+      text = text.slice(boundary + 1);
+      pending.get(reply.id)?.(reply);
+      boundary = text.indexOf('\0');
+    }
+  });
+
+  return (method, params = {}, sessionId) => new Promise((resolveCommand, reject) => {
+    const id = ++nextId;
+    const settle = () => {
+      clearTimeout(timeout);
+      pending.delete(id);
+    };
+    const timeout = setTimeout(() => {
+      settle();
+      reject(new Error(method + ' timed out'));
+    }, 10000);
+    pending.set(id, (reply) => {
+      settle();
+      if (reply.error) reject(new Error(method + ': ' + reply.error.message));
+      else resolveCommand(reply.result);
+    });
+    input.write(JSON.stringify({ id, method, params, sessionId }) + '\0', (error) => {
+      if (!error) return;
+      settle();
+      reject(error);
+    });
+  });
+}
+
+async function openPage(send, url, width, height) {
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, sessionId);
+  await send('Page.navigate', { url }, sessionId);
+
+  async function evaluate(expression) {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', {
+      expression, returnByValue: true, awaitPromise: true, userGesture: true
+    }, sessionId);
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
+    return result?.value;
+  }
+
+  async function waitFor(expression, description) {
+    const deadline = Date.now() + 30000;
+    do {
+      try {
+        if (await evaluate(expression)) return;
+      } catch (error) {
+        if (!/context was destroyed|Cannot find context/i.test(error.message)) throw error;
+      }
+      await delay(100);
+    } while (Date.now() < deadline);
+    const visible = await evaluate('document.body?.innerText.slice(0, 400)');
+    throw new Error(`Timed out waiting for ${description}. Visible text: ${visible}`);
+  }
+
+  async function screenshot(name) {
+    await evaluate(`(async () => {
+      await document.fonts.ready;
+      const visible = [...document.images].filter(image => {
+        const rect = image.getBoundingClientRect();
+        return rect.width > 0 && rect.bottom > 0 && rect.top < innerHeight;
+      });
+      await Promise.race([
+        Promise.allSettled(visible.map(image => image.decode())),
+        new Promise(resolve => setTimeout(resolve, 5000))
+      ]);
+    })()`);
+    await delay(350);
+    const { data } = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
+    const bytes = Buffer.from(data, 'base64');
+    assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal(bytes.readUInt32BE(16), width);
+    assert.equal(bytes.readUInt32BE(20), height);
+    assert.ok(bytes.length > 10000, `${name}.png looks blank`);
+    const artifacts = join(projectRoot, 'artifacts');
+    mkdirSync(artifacts, { recursive: true });
+    const path = join(artifacts, name + '.png');
+    writeFileSync(path, bytes);
+    console.log(`PASS screenshot ${width}x${height}: ${path}`);
+  }
+
+  const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const close = () => send('Target.closeTarget', { targetId });
+  return { evaluate, waitFor, click, screenshot, close };
+}
+
+async function verifyLibrary(page, catalog) {
+  await page.click('#nav [data-page="library"]');
+  await page.waitFor(`document.querySelectorAll('.song').length === ${catalog.tracks.length}`, 'the complete song library');
+}
+
+async function verifyPopup(send, url, screenshots) {
+  const catalog = JSON.parse(readFileSync(join(extensionRoot, 'src/data/catalog.json'), 'utf8'));
+  const loaded = `document.querySelectorAll('.album').length === ${catalog.playlists.length}`;
+  if (screenshots) {
+    const full = await openPage(send, url + '?full=1', 1280, 900);
+    await full.waitFor(loaded, 'the full playlist grid');
+    await full.screenshot('home');
+    await verifyLibrary(full, catalog);
+    await full.screenshot('library');
+    await full.close();
+  }
+
+  const popup = await openPage(send, url, 448, 600);
+  await popup.waitFor(loaded, 'the popup playlist grid');
+  const status = await popup.evaluate(`chrome.runtime.sendMessage({ type: 'GET_PLAYBACK_STATUS' })
+    .then(reply => ({ name: chrome.runtime.getManifest().name, ok: reply?.ok }))`);
+  assert.equal(status?.name, 'GingerPlayer');
+  assert.equal(status?.ok, true, 'The GingerPlayer worker did not respond.');
+  console.log('PASS extension popup and service worker: ' + url);
+  if (screenshots) await popup.screenshot('popup');
+
+  await popup.click('.album .open-album');
+  await popup.waitFor("document.querySelectorAll('.song').length > 0", 'playlist songs');
+  await verifyLibrary(popup, catalog);
+  await popup.evaluate(`(() => {
+    const search = document.querySelector('#search');
+    search.value = '梁静茹';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const count = catalog.tracks.filter((song) => song.artist.includes('梁静茹')).length;
+  assert.ok(count > 0);
+  await popup.waitFor(`document.querySelectorAll('.song').length === ${count} &&
+    [...document.querySelectorAll('.song')].every(song => song.innerText.includes('梁静茹'))`, 'local artist search');
+  console.log(`PASS ${catalog.playlists.length} playlists, ${catalog.tracks.length} songs and local search`);
+
+  await popup.click('.song .favorite');
+  await popup.waitFor(`chrome.storage.local.get('gingerPlayerState')
+    .then(data => data.gingerPlayerState?.favoriteIds?.length === 1)`, 'the saved favorite');
+  await popup.click('.song .more');
+  await popup.waitFor(`!!document.querySelector('dialog[open] [data-action="edit"]')`, 'the song actions');
+  await popup.click('dialog[open] [data-action="edit"]');
+  await popup.waitFor(`document.querySelector('dialog[open] #artist')?.value === '梁静茹'`, 'the song editor');
+  await popup.evaluate(`(() => {
+    const title = document.querySelector('dialog[open] #title');
+    title.value = '收藏歌曲测试';
+    document.querySelector('dialog[open] #artist').value = '歌手测试';
+    title.form.requestSubmit();
+  })()`);
+  await popup.waitFor("!document.querySelector('dialog[open]')", 'the saved song');
+  await popup.click('#nav [data-page="favorites"]');
+  await popup.waitFor(`document.querySelectorAll('.song').length === 1 &&
+    document.querySelector('.song').innerText.includes('收藏歌曲测试') &&
+    document.querySelector('.song').innerText.includes('歌手测试')`, 'edited credits in favorites');
+  console.log('PASS favorite and edited title/artist');
+  await popup.click('#nav [data-page="home"]');
+  await popup.click('.open-album');
+  await popup.click('[data-action="saveList"]');
+  await popup.waitFor('document.querySelector("[data-action=saveList]")?.disabled', 'personal playlist saved');
+  await popup.click('[data-action="back"]');
+  await popup.click('.local');
+  await popup.click('.song .more');
+  await popup.click('[data-action="removeFromList"]');
+  await popup.waitFor(`document.querySelectorAll('.song').length === ${catalog.playlists[0].songIds.length - 1}`, 'removing from a personal copy');
+  await popup.click('[data-action="back"]');
+  await popup.click('.open-album');
+  assert.equal(await popup.evaluate("document.querySelectorAll('.song').length"), catalog.playlists[0].songIds.length);
+  console.log('PASS independent playlist copies');
+
+  await popup.click('#backup');
+  await popup.evaluate(`(async () => {
+    const { exportLibrary } = await import(chrome.runtime.getURL('src/core/player-state.js'));
+    const saved = (await chrome.storage.local.get('gingerPlayerState')).gingerPlayerState;
+    const data = exportLibrary(saved);
+    data.playlists.push({ id: 'restored', name: '测试恢复', trackIds: data.favoriteIds });
+    const files = new DataTransfer();
+    files.items.add(new File([JSON.stringify(data)], 'backup.json', { type: 'application/json' }));
+    const input = document.querySelector('#restore');
+    input.files = files.files;
+    input.dispatchEvent(new Event('change'));
+  })()`);
+  await popup.waitFor(`!document.querySelector('dialog[open]') && chrome.storage.local.get('gingerPlayerState')
+    .then(data => data.gingerPlayerState.playlists.length === 2 && data.gingerPlayerState.favoriteIds.length === 1)`, 'merge user backup');
+  console.log('PASS JSON backup merge without duplicating favorite or existing playlists');
+
+  if (process.env.GINGER_LIVE === '1') await verifyPlayback(popup, send, url);
+}
+
+async function verifyPlayback(popup, send, url) {
+  await popup.click('#refresh');
+  await popup.waitFor("!document.querySelector('#refresh').disabled", 'catalog update');
+  const message = await popup.evaluate("document.querySelector('#notice').textContent");
+  assert.match(message, /曲库已更新/);
+  console.log('PASS ' + message);
+  await popup.evaluate("chrome.runtime.sendMessage({type:'SET_VOLUME', volume:0})");
+  await popup.click('[data-action="playAll"]');
+  const playing = `chrome.runtime.sendMessage({type:'GET_PLAYBACK_STATUS'}).then(r => r.status && !r.status.paused && r.status.currentTime > 0.1)`;
+  await popup.waitFor(playing, 'real Bilibili audio playback');
+  const status = (page) => page.evaluate("chrome.runtime.sendMessage({type:'GET_PLAYBACK_STATUS'}).then(r => r.status)");
+  const first = await status(popup);
+  await popup.close();
+  await delay(1600);
+  const reopened = await openPage(send, url, 448, 600);
+  await reopened.waitFor("document.querySelectorAll('.album').length > 0", 'popup reopen');
+  const next = await status(reopened);
+  assert.equal(next.playbackId, first.playbackId);
+  assert.ok(next.currentTime > first.currentTime + 0.5);
+  console.log('PASS audio continues after the popup closes');
+  await reopened.click('#toggle');
+  await reopened.waitFor("chrome.runtime.sendMessage({type:'GET_PLAYBACK_STATUS'}).then(r => r.status?.paused)", 'pause');
+  await reopened.evaluate(`(() => {
+    const slider = document.querySelector('#progress');
+    slider.value = ${next.duration - 2};
+    for (const event of ['input','change']) slider.dispatchEvent(new Event(event));
+  })()`);
+  await reopened.waitFor(`chrome.runtime.sendMessage({type:'GET_PLAYBACK_STATUS'}).then(r => r.status.currentTime >= ${next.duration - 3})`, 'seeking');
+  await reopened.click('#toggle');
+  await reopened.waitFor(`chrome.runtime.sendMessage({type:'GET_PLAYBACK_STATUS'}).then(r => r.status && !r.status.paused && r.status.trackId !== '${first.trackId}')`, 'advance after end');
+  await reopened.evaluate("chrome.runtime.sendMessage({type:'CLEAR_QUEUE'})");
+  console.log('PASS pause, seek, resume and automatic transition to the next track');
+}
+
+export async function runExtensionSmoke({ screenshots = false } = {}) {
+  const chromePath = findChromePath();
+  if (!chromePath) throw new Error('Chrome executable not found. Set CHROME_PATH and retry.');
+
+  const temporaryRoot = realpathSync(tmpdir());
+  const profile = mkdtempSync(join(temporaryRoot, 'ginger-extension-smoke-'));
+  const browser = spawn(chromePath, [
+    '--headless=new',
     '--disable-gpu',
     '--no-first-run',
     '--no-default-browser-check',
-    '--disable-features=DisableLoadExtensionCommandLineSwitch',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    `--disable-extensions-except=${chromeExtensionPath}`,
-    `--load-extension=${chromeExtensionPath}`,
+    '--remote-debugging-pipe',
+    '--enable-unsafe-extension-debugging',
+    '--user-data-dir=' + profile,
     'about:blank'
-  ];
-
-  return spawn(chromePath, chromeArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
-}
-
-async function waitForDevToolsPort(userDataDir, timeoutMs = 10000) {
-  const activePortPath = join(userDataDir, 'DevToolsActivePort');
-  const start = Date.now();
-
-  while (Date.now() - start < timeoutMs) {
-    if (existsSync(activePortPath)) {
-      const [port] = readFileSync(activePortPath, 'utf8').trim().split(/\r?\n/);
-      if (port) return Number(port);
-    }
-    await delay(100);
-  }
-
-  throw new Error('Chrome did not expose DevToolsActivePort');
-}
-
-async function readJson(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`DevTools request failed: ${response.status}`);
-  return response.json();
-}
-async function waitForExtensionId(userDataDir, timeoutMs = 10000) {
-  const preferencesPath = join(userDataDir, 'Default', 'Preferences');
-  const start = Date.now();
-
-  while (Date.now() - start < timeoutMs) {
-    if (existsSync(preferencesPath)) {
-      const preferences = JSON.parse(readFileSync(preferencesPath, 'utf8'));
-      const settings = preferences.extensions?.settings || {};
-      const match = Object.entries(settings).find(([, value]) => value?.manifest?.name === 'GingerPlayer');
-      if (match) return match[0];
-    }
-    await delay(250);
-  }
-
-  throw new Error('GingerPlayer extension was not registered in the Chrome profile');
-}
-
-async function waitForExtensionTargets(port, timeoutMs = 10000) {
-  const start = Date.now();
-  let latest = [];
-  let latestDiagnostics = [];
-
-  while (Date.now() - start < timeoutMs) {
-    latest = await readJson(`http://127.0.0.1:${port}/json/list`);
-    latestDiagnostics = [];
-    const target = await validateExtensionTarget(latest, latestDiagnostics);
-    if (target) return { target, targets: latest };
-    await delay(250);
-  }
-
-  const urls = latestDiagnostics.length ? latestDiagnostics.join(', ') : latest.map((target) => `${target.type}:${target.url || target.title}`).join(', ');
-  throw new Error(`GingerPlayer extension background target not found. Targets: ${urls}`);
-}
-
-export async function validateExtensionTarget(targets, diagnostics = []) {
-  const candidates = targets.filter((target) => target.url?.startsWith('chrome-extension://') && target.webSocketDebuggerUrl);
-  for (const target of candidates) {
-    try {
-      const name = await evaluateCdp(target.webSocketDebuggerUrl, 'globalThis.chrome?.runtime?.getManifest ? chrome.runtime.getManifest().name : null');
-      diagnostics.push(`${target.type}:${target.url}:${name || 'no manifest'}`);
-      if (name === 'GingerPlayer') return target;
-    } catch (error) {
-      diagnostics.push(`${target.type}:${target.url}:${error.message}`);
-    }
-  }
-  return null;
-}
-
-function evaluateCdp(webSocketDebuggerUrl, expression) {
-  return new Promise((resolveEvaluate, rejectEvaluate) => {
-    const socket = new WebSocket(webSocketDebuggerUrl);
-    const id = 1;
-    const timeout = setTimeout(() => {
-      socket.close();
-      rejectEvaluate(new Error('CDP evaluation timed out'));
-    }, 8000);
-
-    socket.addEventListener('open', () => {
-      socket.send(JSON.stringify({
-        id,
-        method: 'Runtime.evaluate',
-        params: { expression, awaitPromise: true, returnByValue: true }
-      }));
-    });
-    socket.addEventListener('message', (event) => {
-      const message = JSON.parse(event.data);
-      if (message.id !== id) return;
-      clearTimeout(timeout);
-      socket.close();
-      if (message.error) rejectEvaluate(new Error(message.error.message));
-      else if (message.result?.exceptionDetails) rejectEvaluate(new Error(message.result.exceptionDetails.text || 'CDP exception'));
-      else resolveEvaluate(message.result?.result?.value);
-    });
-    socket.addEventListener('error', () => {
-      clearTimeout(timeout);
-      rejectEvaluate(new Error('CDP WebSocket failed'));
-    });
-  });
-}
-
-
-function isLoadExtensionBlocked(output) {
-  return /--load-extension is not allowed in Google Chrome/i.test(output || '');
-}
-
-function loadExtensionBlockedMessage() {
-  return 'This Google Chrome build rejects --load-extension; set CHROME_PATH to a Chromium or Chrome for Testing executable, then rerun this smoke check.';
-}
-function delay(ms) {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
-}
-
-async function main() {
-  const userDataDir = mkdtempSync(join(tmpdir(), 'ginger-extension-smoke-'));
-  const chrome = launchChrome(userDataDir);
+  ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], windowsHide: true });
+  const closed = once(browser, 'close').catch(() => {});
+  const send = connectDevTools(browser);
   let stderr = '';
-  chrome.stderr.on('data', (chunk) => {
-    stderr += chunk;
-  });
+  browser.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-3000); });
 
   try {
-    await waitForDevToolsPort(userDataDir);
-    const extensionId = await waitForExtensionId(userDataDir);
-    console.log(`PASS extension smoke: chrome-extension://${extensionId}/popup.html`);
-    console.log(`PASS isolated profile: ${userDataDir}`);
+    const { id } = await send('Extensions.loadUnpacked', { path: extensionRoot });
+    const popupUrl = 'chrome-extension://' + id + '/popup.html';
+    await verifyPopup(send, popupUrl, screenshots);
+    await send('Browser.close');
   } catch (error) {
-    if (isLoadExtensionBlocked(stderr) || /extension was not registered/i.test(error.message)) throw new Error(loadExtensionBlockedMessage());
     if (stderr.trim()) console.error(stderr.trim());
     throw error;
   } finally {
-    chrome.kill();
-    setTimeout(() => rmSync(userDataDir, { recursive: true, force: true }), 500).unref?.();
+    if (browser.exitCode === null && browser.signalCode === null) browser.kill();
+    await closed;
+    if (existsSync(profile) && dirname(realpathSync(profile)) === temporaryRoot) {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
   }
 }
 
-if (process.argv[1] === scriptPath) {
-  main().catch((error) => {
-    console.error(`FAIL extension smoke: ${error.message}`);
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  runExtensionSmoke().catch((error) => {
+    console.error('FAIL extension smoke: ' + error.message);
     process.exitCode = 1;
   });
 }

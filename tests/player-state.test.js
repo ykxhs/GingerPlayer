@@ -7,22 +7,29 @@ import {
   clearFavoriteTracks,
   clearQueue,
   clearRecentTracks,
+  compactState,
   createInitialState,
   createPlaylist,
+  exportLibrary,
   finishSelectedTrack,
   getFavoriteTracks,
   getRecentTracks,
   getPlaylistTracks,
   hydrateState,
+  importPlaylist,
   markRecentlyPlayed,
+  mergeLibrary,
   moveQueueItem,
   nextTrack,
   normalizeTrack,
+  parseSongMetadata,
   previousTrack,
+  queueTrackNext,
   removeFromQueue,
   removePlaylist,
   removeTrackFromPlaylist,
   renamePlaylist,
+  replaceQueue,
   selectTrack,
   selectPlaylist,
   setPlaying,
@@ -32,7 +39,8 @@ import {
   setSearchResults,
   shuffleQueue,
   setVolume,
-  toggleFavorite
+  toggleFavorite,
+  updateTrackMetadata
 } from '../src/core/player-state.js';
 
 const rawTrack = {
@@ -47,7 +55,9 @@ test('normalizes Bilibili search results into stable tracks', () => {
   assert.deepEqual(normalizeTrack(rawTrack), {
     id: 'BV1xx411c7mD',
     title: 'Song Title',
-    artist: 'Singer',
+    artist: '',
+    videoTitle: 'Song Title',
+    uploader: 'Singer',
     cover: 'https://i0.hdslb.com/bfs/archive/cover.jpg',
     duration: '03:12',
     url: 'https://www.bilibili.com/video/BV1xx411c7mD'
@@ -78,6 +88,157 @@ test('normalizes lowercase bvid prefixes from raw tracks', () => {
   assert.equal(track.url, 'https://www.bilibili.com/video/BV9zz411c7mD');
 });
 
+test('imports cloud playlists with distinct tracks from the same video', () => {
+  const state = importPlaylist(createInitialState(), {
+    id: 7,
+    name: '云端精选',
+    tracks: [
+      { songId: 21, bvid: 'BV1xx411c7mD', title: '第一首', startTime: 0, endTime: 60 },
+      { songId: 22, bvid: 'BV1xx411c7mD', title: '第二首', startTime: 60, endTime: 120 }
+    ]
+  });
+
+  assert.deepEqual(state.playlists[0], {
+    id: 'catalog-playlist-7',
+    name: '云端精选',
+    trackIds: ['catalog-song-21', 'catalog-song-22']
+  });
+  assert.equal(getPlaylistTracks(state).length, 2);
+  assert.equal(getPlaylistTracks(state)[1].bvid, 'BV1xx411c7mD');
+  assert.deepEqual(hydrateState(state).playlists[0].trackIds, ['catalog-song-21', 'catalog-song-22']);
+});
+
+test('rejects empty imports and preserves a saved playlist after local additions and renames', () => {
+  const cloud = { id: 7, name: '云端精选', tracks: [{ songId: 1, bvid: 'BV1xx411c7mD', title: '一首歌' }] };
+  const initial = createInitialState();
+  assert.equal(importPlaylist(initial, { ...cloud, tracks: [] }), initial);
+  assert.equal(importPlaylist(initial, { ...cloud, tracks: [{ songId: 1 }] }), initial);
+  const saved = importPlaylist(initial, cloud);
+  const renamed = renamePlaylist(saved, saved.selectedPlaylistId, '本地歌单');
+  const edited = addTrackToPlaylist(renamed, saved.selectedPlaylistId, { id: 'av123', title: '新增歌曲' });
+  assert.equal(importPlaylist(edited, cloud), edited);
+  assert.equal(edited.playlists[0].name, '本地歌单');
+  assert.deepEqual(edited.playlists[0].trackIds, ['catalog-song-1', 'av123']);
+});
+
+test('compaction drops stale search results but keeps every referenced song and all local edits', () => {
+  const songs = Array.from({ length: 7 }, (_, i) => normalizeTrack({ id: 'av' + (i + 1), title: '歌' + (i + 1) }));
+  let state = setSearchResults(createInitialState(), songs);
+  state = setSearchResults(state, [songs[0]]);
+  state = addToQueue(state, songs[1]);
+  state = toggleFavorite(state, songs[2].id);
+  state = addTrackToPlaylist(createPlaylist(state, '歌单', 'mix'), 'mix', songs[3]);
+  state = updateTrackMetadata(state, songs[4], { title: '本地编辑', artist: '歌手' });
+  state = { ...state, recentTrackIds: [songs[5].id] };
+  const compacted = compactState(state);
+  assert.deepEqual(Object.keys(compacted.tracksById), songs.slice(0, 6).map((song) => song.id));
+  assert.equal(compacted.tracksById.av5.title, '本地编辑');
+  assert.equal(state.tracksById.av7.title, '歌7');
+  assert.equal(compactState(compacted), compacted);
+});
+
+function libraryFixture() {
+  const source = { id: 'av123', title: '单曲', artist: '歌手', videoTitle: '视频名', uploader: '录音室' };
+  const segment = {
+    bvid: rawTrack.bvid, title: '片段', artist: '演唱者', url: 'https://www.bilibili.com/video/' + rawTrack.bvid + '?p=3',
+    startTime: 30, endTime: 150
+  };
+  let state = importPlaylist(createInitialState(), {
+    id: 'daily', name: '精选', tracks: [{ songId: 8, bvid: rawTrack.bvid, title: '精选曲' }]
+  });
+  state = addTrackToPlaylist(createPlaylist(state, '片段集', 'clips'), 'clips', segment);
+  state = createPlaylist(state, '空歌单', 'empty');
+  state = toggleFavorite(addToQueue(state, source), source.id);
+  state = updateTrackMetadata(state, source, { title: '修订歌名', artist: '' });
+  state = updateTrackMetadata(state, { id: 'av456', title: '曲名' }, { title: '仅改名', artist: '歌手' });
+  state = markRecentlyPlayed(state, { id: 'av789', title: '播放历史' });
+  state = setSearchResults(state, [{ id: 'av888', title: '搜索历史' }]);
+  return { ...state, selectedTrackId: 'av789', playbackId: 'session', isPlaying: true, playbackPosition: 15, volume: 0.3 };
+}
+
+test('a JSON backup restores favorites, edited names, playlists and clip sources without playback or search history', () => {
+  const source = libraryFixture();
+  const backup = JSON.parse(JSON.stringify(exportLibrary(source)));
+  assert.deepEqual(Object.keys(backup).sort(), ['favoriteIds', 'format', 'playlists', 'tracks', 'version']);
+  assert.equal(backup.format, 'GingerPlayer');
+  assert.equal(backup.version, 1);
+  assert.equal(backup.tracks.length, 4);
+  assert.equal(JSON.stringify(backup).includes('历史'), false);
+  const restored = mergeLibrary(createInitialState(), backup);
+  assert.deepEqual(restored.playlists, source.playlists);
+  assert.deepEqual(restored.favoriteIds, ['av123']);
+  assert.equal(restored.tracksById.av123.title, '修订歌名');
+  assert.equal(restored.tracksById.av123.artist, '');
+  assert.equal(restored.tracksById.av456.title, '仅改名');
+  const [clip] = getPlaylistTracks(restored, 'clips');
+  assert.equal(clip.startTime, 30);
+  assert.equal(clip.endTime, 150);
+  assert.equal(clip.duration, '02:00');
+  assert.equal(clip.url, 'https://www.bilibili.com/video/' + rawTrack.bvid + '?p=3');
+  assert.equal(restored.tracksById['catalog-song-8'].bvid, rawTrack.bvid);
+  assert.deepEqual(restored.queue, []);
+  assert.deepEqual(restored.searchResults, []);
+  assert.deepEqual(restored.recentTrackIds, []);
+  assert.equal(restored.playbackId, null);
+  assert.equal(restored.isPlaying, false);
+  assert.deepEqual(mergeLibrary(restored, backup), restored);
+});
+
+test('backup merge retains the current queue, favorite order, playlist changes and local corrections', () => {
+  const backup = exportLibrary(libraryFixture());
+  const existing = normalizeTrack({ id: 'av456', title: '未编辑', videoTitle: '原视频' });
+  let destination = addToQueue(createInitialState(), existing);
+  destination = toggleFavorite(destination, existing.id);
+  destination = updateTrackMetadata(destination, { id: 'av123', title: '原名' }, { title: '保留歌名', artist: '保留歌手' });
+  destination = addTrackToPlaylist(createPlaylist(destination, '原歌单', 'clips'), 'clips', existing);
+  destination = { ...destination, isPlaying: true, playbackId: 'active', playbackPosition: 47 };
+  const restored = mergeLibrary(destination, backup);
+  assert.deepEqual(restored.favoriteIds, ['av456', 'av123']);
+  assert.deepEqual(restored.playlists[0], destination.playlists[0]);
+  assert.equal(restored.playlists.length, 3);
+  assert.equal(restored.selectedPlaylistId, 'clips');
+  assert.equal(restored.tracksById.av123.title, '保留歌名');
+  assert.equal(restored.tracksById.av123.artist, '保留歌手');
+  assert.equal(restored.queue[0].title, '仅改名');
+  assert.equal(restored.queue[0].videoTitle, '原视频');
+  assert.deepEqual(restored.queue.map((item) => item.id), ['av456']);
+  assert.equal(restored.selectedTrackId, existing.id);
+  assert.equal(restored.isPlaying, true);
+  assert.equal(restored.playbackId, 'active');
+  assert.equal(restored.playbackPosition, 47);
+  assert.equal(destination.tracksById.av456.title, '未编辑');
+});
+
+test('malformed or tampered backups are rejected atomically', () => {
+  const original = libraryFixture();
+  const snapshot = structuredClone(original);
+  const mutations = [
+    (b) => { b.version = '1'; },
+    (b) => { b.format = 'unknown'; },
+    (b) => { b.queue = []; },
+    (b) => { b.favoriteIds = ['missing']; },
+    (b) => { b.playlists.push(b.playlists[0]); },
+    (b) => { b.playlists[0].trackIds = ['constructor']; },
+    (b) => { b.playlists[0].id = '__proto__'; },
+    (b) => { b.playlists[0].name = ' '; },
+    (b) => { b.tracks.push(b.tracks[0]); },
+    (b) => { b.tracks[0].id = '__proto__'; },
+    (b) => { b.tracks[0].url = 'javascript:alert(1)'; },
+    (b) => { b.tracks[0].cover = 'https://i0.hdslb.com.invalid/cover'; },
+    (b) => { b.tracks[0].title = {}; },
+    (b) => { b.tracks[0].endTime = -1; },
+    (b) => { b.tracks[0].metadataEdited = 'true'; },
+    (b) => { b.tracks[0].audioUrl = 'https://example.com/audio'; },
+    (b) => { b.tracks.find((track) => track.startTime).startTime = 15; }
+  ];
+  for (const change of mutations) {
+    const backup = exportLibrary(original);
+    change(backup);
+    assert.throws(() => mergeLibrary(original, backup), /备份/, String(change));
+  }
+  assert.deepEqual(original, snapshot);
+});
+
 test('formats numeric track durations as mm:ss', () => {
   const track = normalizeTrack({
     bvid: 'BV6ff411c7mD',
@@ -106,7 +267,109 @@ test('decodes common HTML entities in track metadata', () => {
   });
 
   assert.equal(track.title, "Rock & Roll 'Live'");
-  assert.equal(track.artist, 'Singer "A"');
+  assert.equal(track.uploader, 'Singer "A"');
+  assert.equal(track.artist, '');
+});
+
+test('separates high-quality recording titles from song and artist fields', () => {
+  const cases = [
+    ['在百万豪装录音棚大声听 陶喆《普通朋友》【Hi-res】', '普通朋友', '陶喆'],
+    ['《东风破》周杰伦丨百万级录音棚试听丨【Hi-Res无损】', '东风破', '周杰伦'],
+    ['【无损音质】《富士山下》-陈奕迅-“歌词”', '富士山下', '陈奕迅'],
+    ['【宝藏音乐】A-Lin《P.S.我爱你》', 'P.S.我爱你', 'A-Lin'],
+    ['【高音质】林俊杰 - 江南 (Official MV)', '江南', '林俊杰'],
+    ['毛华锋《奇迹再现（《迪迦奥特曼》中文版片头曲）》百万豪装录音棚大声听', '奇迹再现', '毛华锋'],
+    ['《流年》歌词版', '流年', ''],
+    ['你听过这首《晴天》吗', '晴天', '']
+  ];
+  for (const [videoTitle, title, artist] of cases) {
+    assert.deepEqual(parseSongMetadata(videoTitle, 'JLRS-LeoFM'), { title, artist });
+  }
+  assert.equal(parseSongMetadata('合集《晴天》《江南》').artist, '');
+});
+
+test('hydrates legacy segment references and keeps the original video and uploader', () => {
+  const id = 'BV1xx411c7mD';
+  const old = { id, title: '林俊杰《江南》【Hi-res】', artist: 'JLRS-LeoFM', url: 'https://www.bilibili.com/video/' + id + '?p=2', startTime: 1, endTime: 40 };
+  const state = hydrateState({
+    queue: [old], selectedTrackId: id, tracksById: { [id]: old },
+    favoriteIds: [id], recentTrackIds: [id], playlists: [{ id: 'old', name: '旧歌单', trackIds: [id] }]
+  });
+  const saved = state.queue[0];
+  assert.equal(saved.title, '江南');
+  assert.equal(saved.artist, '林俊杰');
+  assert.equal(saved.videoTitle, old.title);
+  assert.equal(saved.uploader, old.artist);
+  assert.equal(saved.bvid, id);
+  assert.notEqual(saved.id, id);
+  assert.equal(state.selectedTrackId, saved.id);
+  assert.deepEqual(state.favoriteIds, [saved.id]);
+  assert.deepEqual(state.recentTrackIds, [saved.id]);
+  assert.deepEqual(state.playlists[0].trackIds, [saved.id]);
+  assert.deepEqual(hydrateState(state), state);
+});
+
+test('local edits survive replay, search refresh, import and queue replacement', () => {
+  const original = { songId: 12, bvid: 'BV1xx411c7mD', title: '歌名', artist: '歌手', videoTitle: '视频原名', uploader: 'UP 主' };
+  const cloud = { id: 2, name: '云端', tracks: [original] };
+  const raw = normalizeTrack(original);
+  assert.equal(raw.id, 'catalog-song-12');
+  let state = updateTrackMetadata(createInitialState(), raw, { title: '修正歌名', artist: '修正歌手' });
+  state = importPlaylist(state, cloud);
+  state = setSearchResults(state, [raw]);
+  state = addToQueue(state, raw);
+  state = markRecentlyPlayed(state, raw);
+  state = replaceQueue(state, [{ ...original, videoTitle: '', uploader: '' }]);
+  state = hydrateState(state);
+  for (const track of [state.queue[0], state.searchResults[0], getPlaylistTracks(state)[0], getRecentTracks(state)[0]]) {
+    assert.equal(track.title, '修正歌名');
+    assert.equal(track.artist, '修正歌手');
+    assert.equal(track.videoTitle, '视频原名');
+    assert.equal(track.uploader, 'UP 主');
+  }
+  assert.throws(() => updateTrackMetadata(state, raw.id, { title: ' ' }), /歌名/);
+});
+
+test('keeps local song details when the catalog switches source, without attaching stale video details', () => {
+  const track = { songId: 12, bvid: 'BV1xx411c7mD', title: '歌名', artist: '歌手', videoTitle: '旧视频', uploader: 'UP 主' };
+  const edited = updateTrackMetadata(createInitialState(), track, { title: '修正歌名', artist: '' });
+  const newer = importPlaylist(edited, { id: 2, name: '云端', tracks: [{ songId: 12, bvid: 'BV2xx411c7mD', title: '新名称' }] });
+  const [saved] = getPlaylistTracks(newer);
+  assert.equal(saved.bvid, 'BV2xx411c7mD');
+  assert.equal(saved.title, '修正歌名');
+  assert.equal(saved.artist, '');
+  assert.equal(saved.videoTitle, '');
+  assert.equal(saved.uploader, '');
+});
+
+test('queueing a track next moves it without duplicating it or interrupting playback', () => {
+  const tracks = [1, 2, 3, 4].map((n) => normalizeTrack({ id: 'av' + n, title: '歌曲' + n }));
+  const selected = replaceQueue(createInitialState(), tracks.slice(0, 3), 'av2');
+  const playing = { ...selected, isPlaying: true, playbackId: 'active', playbackPosition: 31 };
+  const moved = queueTrackNext(playing, tracks[0]);
+  assert.deepEqual(moved.queue.map((item) => item.id), ['av2', 'av1', 'av3']);
+  const added = queueTrackNext(moved, tracks[3]);
+  assert.deepEqual(added.queue.map((item) => item.id), ['av2', 'av4', 'av1', 'av3']);
+  assert.equal(added.selectedTrackId, 'av2');
+  assert.equal(added.isPlaying, true);
+  assert.equal(added.playbackId, 'active');
+  assert.equal(added.playbackPosition, 31);
+  assert.equal(added.tracksById.av4.title, '歌曲4');
+  assert.equal(queueTrackNext(added, tracks[1]), added);
+  assert.deepEqual(playing.queue.map((item) => item.id), ['av1', 'av2', 'av3']);
+});
+
+test('queueing next in an empty queue selects the edited song without starting playback', () => {
+  const edited = updateTrackMetadata(createInitialState(), rawTrack, { title: '修正歌名', artist: '歌手' });
+  const state = queueTrackNext(edited, rawTrack);
+  assert.equal(state.selectedTrackId, rawTrack.bvid);
+  assert.equal(state.queue[0].title, '修正歌名');
+  assert.equal(state.isPlaying, false);
+});
+
+test('source links only open the Bilibili video matching the track', () => {
+  assert.equal(normalizeTrack({ ...rawTrack, url: 'https://other.example/?p=2' }).url, 'https://www.bilibili.com/video/BV1xx411c7mD');
+  assert.equal(normalizeTrack({ ...rawTrack, url: 'javascript:alert(1)' }).url, 'https://www.bilibili.com/video/BV1xx411c7mD');
 });
 test('keeps playable raw ids before falling back to aid', () => {
   const track = normalizeTrack({
@@ -385,13 +648,13 @@ test('repeats the queue from the first track when the final queued track finishe
   assert.equal(updated.selectedTrackId, first.id);
   assert.equal(updated.isPlaying, true);
 });
-test('stops playback when the final queued track finishes', () => {
+test('keeps the final queued track selected for replay', () => {
   const first = normalizeTrack(rawTrack);
   const second = normalizeTrack({ ...rawTrack, bvid: 'BV2yy411c7mD', title: 'Second' });
   const queued = setPlaying(selectTrack(addToQueue(addToQueue(createInitialState(), first), second), second.id), true);
   const updated = finishSelectedTrack(queued);
 
-  assert.equal(updated.selectedTrackId, null);
+  assert.equal(updated.selectedTrackId, second.id);
   assert.equal(updated.isPlaying, false);
 });
 test('ignores stale finished-track events from an old playback tab', () => {
@@ -466,6 +729,6 @@ test('hydrates persisted state by normalizing track collections', () => {
   assert.equal(hydrated.tracksById.BV2yy411c7mD.title, 'Saved Song');
   assert.deepEqual(hydrated.favoriteIds, ['BV2yy411c7mD']);
   assert.deepEqual(hydrated.recentTrackIds, ['BV1xx411c7mD']);
-  assert.equal(hydrated.selectedTrackId, null);
+  assert.equal(hydrated.selectedTrackId, 'BV1xx411c7mD');
   assert.equal(hydrated.isPlaying, false);
 });

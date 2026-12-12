@@ -1,126 +1,61 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>GingerPlayer</title>
-    <link rel="stylesheet" href="src/popup.css">
-  </head>
-  <body>
-    <main class="app" aria-label="GingerPlayer">
-      <header class="topbar">
-        <div>
-          <p class="eyebrow">哔哩哔哩音乐</p>
-          <h1>GingerPlayer</h1>
-        </div>
-        <button class="icon-button" id="openBilibili" title="在哔哩哔哩中搜索" aria-label="在哔哩哔哩中搜索">&#8599;</button>
-      </header>
-
-      <form class="search" id="searchForm">
-        <input id="searchInput" type="search" placeholder="搜索歌曲、BV/av号或链接，可加 #00:15-01:45" autocomplete="off">
-        <button id="searchButton" type="submit" title="搜索" aria-label="搜索">&#128269;&#65038;</button>
-      </form>
-      <button id="addCurrentTabButton" class="current-tab-button" type="button">添加当前哔哩哔哩视频</button>
-
-      <section class="now-playing" aria-label="正在播放">
-        <img id="cover" class="cover" alt="" src="">
-        <div class="playback-visualizer" aria-hidden="true">
-          <span></span>
-          <span></span>
-          <span></span>
-          <span></span>
-        </div>
-        <div class="track-copy">
-          <p id="status" class="status">就绪</p>
-          <h2 id="title">选择一段哔哩哔哩视频作为音乐</h2>
-          <p id="artist">搜索并加入播放队列即可开始</p>
-          <section class="controls" aria-label="播放控制">
-            <button class="icon-button" id="prevButton" title="上一首" aria-label="上一首" disabled>&#8249;</button>
-            <button class="play-button" id="playButton" title="播放" aria-label="播放" disabled>&#9654;</button>
-            <button class="icon-button" id="nextButton" title="下一首" aria-label="下一首" disabled>&#8250;</button>
-            <button class="icon-button" id="favoriteButton" title="收藏" aria-label="收藏" disabled>&#9825;</button>
-            <button class="icon-button" id="openTrackButton" title="打开源视频" aria-label="打开源视频" disabled>&#8599;</button>
-            <button class="icon-button" id="repeatButton" title="播放模式：顺序播放" aria-label="播放模式：顺序播放" aria-pressed="false" disabled>&#8594;</button>
-            <div class="volume-control">
-              <button class="icon-button" id="volumeButton" title="音量" aria-label="音量" aria-haspopup="true" aria-expanded="false">&#128266;&#65038;</button>
-              <div id="volumePopover" class="volume-popover" role="group" aria-label="音量控制" hidden>
-                <input id="volumeSlider" type="range" min="0" max="100" step="1" value="80" aria-label="音量">
-                <strong id="volumeValue">80%</strong>
-              </div>
-            </div>
-          </section>
-        </div>
-      </section>
-
-      <section class="progress" aria-label="播放进度">
-        <span id="progressElapsed">0:00</span>
-        <input id="progressBar" type="range" min="0" max="100" step="1" value="0" aria-label="播放进度" disabled>
-        <span id="progressDuration">0:00</span>
-      </section>
-      <p id="message" class="message" role="status"></p>
-
-      <nav class="tabs" aria-label="内容标签" role="tablist">
-        <button class="tab is-active" data-tab="queue" role="tab" aria-controls="queuePanel" aria-selected="true" type="button"><span>队列</span><span id="queueCount" class="tab-count">0</span></button>
-        <button class="tab" data-tab="search" role="tab" aria-controls="searchPanel" aria-selected="false" type="button"><span>搜索</span><span id="searchCount" class="tab-count">0</span></button>
-        <button class="tab" data-tab="favorites" role="tab" aria-controls="favoritesPanel" aria-selected="false" type="button"><span>收藏</span><span id="favoritesCount" class="tab-count">0</span></button>
-        <button class="tab" data-tab="recent" role="tab" aria-controls="recentPanel" aria-selected="false" type="button"><span>最近</span><span id="recentCount" class="tab-count">0</span></button>
-        <button class="tab" data-tab="playlists" role="tab" aria-controls="playlistsPanel" aria-selected="false" type="button"><span>歌单</span><span id="playlistsCount" class="tab-count">0</span></button>
-      </nav>
-
-      <section class="panel is-active" id="queuePanel" role="tabpanel" aria-label="播放队列">
-        <button id="clearQueueButton" class="clear-queue" type="button" disabled>清空队列</button>
-        <div id="queueList" class="track-list"></div>
-      </section>
-
-      <section class="panel" id="searchPanel" role="tabpanel" aria-label="搜索结果" hidden>
-        <div class="panel-actions">
-          <button id="addAllSearchButton" class="panel-clear add-all-search" type="button" disabled>全部加入</button>
-          <button id="clearSearchButton" class="panel-clear" type="button" disabled>清空结果</button>
-        </div>
-        <div id="searchList" class="track-list"></div>
-      </section>
-
-      <section class="panel" id="favoritesPanel" role="tabpanel" aria-label="收藏" hidden>
-        <button id="clearFavoritesButton" class="panel-clear" type="button" disabled>清空收藏</button>
-        <div id="favoritesList" class="track-list"></div>
-      </section>
-
-      <section class="panel" id="recentPanel" role="tabpanel" aria-label="最近播放" hidden>
-        <button id="clearRecentButton" class="panel-clear" type="button" disabled>清空最近播放</button>
-        <div id="recentList" class="track-list"></div>
-      </section>
-
-      <section class="panel" id="playlistsPanel" role="tabpanel" aria-label="歌单" hidden>
-        <form id="playlistCreateForm" class="playlist-create">
-          <input id="playlistNameInput" type="text" maxlength="30" placeholder="新建歌单名称" aria-label="歌单名称" required>
-          <button id="playlistSaveButton" type="submit" title="新建歌单" aria-label="新建歌单">+</button>
-          <button id="playlistCancelEditButton" type="button" title="取消重命名" aria-label="取消重命名" hidden>&times;</button>
-        </form>
-        <div class="playlist-toolbar">
-          <select id="playlistSelect" aria-label="选择歌单"></select>
-          <button id="playPlaylistButton" type="button" title="播放歌单" aria-label="播放歌单">&#9654;</button>
-          <button id="renamePlaylistButton" type="button" title="重命名歌单" aria-label="重命名歌单">&#9998;</button>
-          <button id="deletePlaylistButton" type="button" title="删除歌单" aria-label="删除歌单">&times;</button>
-        </div>
-        <div id="playlistList" class="track-list"></div>
-      </section>
-    </main>
-
-    <dialog id="playlistDialog" class="playlist-dialog">
-      <form method="dialog" class="playlist-dialog-body">
-        <header>
-          <strong>加入歌单</strong>
-          <button value="cancel" type="submit" title="关闭" aria-label="关闭">&times;</button>
-        </header>
-        <p id="playlistTrackTitle" class="playlist-track-title"></p>
-        <label>选择歌单<select id="playlistTargetSelect"></select></label>
-        <label>或新建歌单<input id="playlistNewName" type="text" maxlength="30" placeholder="输入新歌单名称"></label>
-        <div class="playlist-dialog-actions">
-          <button value="cancel" type="submit">取消</button>
-          <button id="confirmPlaylistAddButton" type="button">加入</button>
-        </div>
-      </form>
-    </dialog>
-    <script type="module" src="src/popup.js"></script>
-  </body>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GingerPlayer · 音乐播放器</title>
+  <link rel="icon" href="assets/icons/icon-48.png">
+  <link rel="stylesheet" href="src/popup.css">
+  <script type="module" src="src/popup.js"></script>
+</head>
+<body>
+  <div class="brand"><img src="assets/icons/icon-48.png" alt="">GingerPlayer</div>
+  <header>
+    <form id="finder" role="search">
+      <label for="search" data-icon="search" aria-label="搜索"></label>
+      <input type="search" id="search" placeholder="搜歌名、歌手或粘贴 B 站链接" aria-label="搜索曲库" autocomplete="off">
+      <kbd>/</kbd>
+      <button id="online" type="submit" hidden>搜 B 站</button>
+    </form>
+    <button id="current" hidden data-icon="add" title="加入当前 B 站视频">当前视频</button>
+    <button id="backup" data-icon="backup" title="备份与恢复"></button>
+    <button id="refresh" data-icon="refresh" title="更新精选曲库"></button>
+    <button id="expand" data-icon="expand" title="打开完整播放器"></button>
+  </header>
+  <nav aria-label="音乐导航">
+    <div id="nav">
+      <button data-page="home" data-icon="grid">歌单</button>
+      <button data-page="library" data-icon="disc">曲库</button>
+      <button data-page="favorites" data-icon="heart">收藏</button>
+      <button data-page="recent" data-icon="clock">最近</button>
+      <button data-page="queue" data-icon="queue">队列<span id="count"></span></button>
+    </div>
+    <div id="personal"></div>
+  </nav>
+  <main id="main" tabindex="-1"><div id="content"></div></main>
+  <footer>
+    <div id="timeline">
+      <time id="elapsed">00:00</time>
+      <input id="progress" type="range" min="0" max="1" step="0.1" value="0" aria-label="播放进度" disabled>
+      <time id="duration">00:00</time>
+    </div>
+    <div class="now">
+      <button id="playing" title="歌曲信息"></button>
+      <button id="like" title="收藏"></button>
+    </div>
+    <div class="controls">
+      <button id="mode" title="播放模式"></button>
+      <button id="prev" data-icon="prev" title="上一首"></button>
+      <button id="toggle" data-icon="play" title="播放"></button>
+      <button id="next" data-icon="next" title="下一首"></button>
+      <button id="showQueue" data-icon="queue" title="播放队列"></button>
+    </div>
+    <div class="volume">
+      <button id="mute" data-icon="volume" title="静音"></button>
+      <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="音量">
+    </div>
+  </footer>
+  <dialog id="dialog" aria-labelledby="heading"></dialog>
+  <div id="notice" role="status" hidden></div>
+</body>
 </html>

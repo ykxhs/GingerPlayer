@@ -11,6 +11,8 @@ export function createInitialState() {
     searchResults: [],
     tracksById: {},
     selectedTrackId: null,
+    playbackId: null,
+    playbackPosition: 0,
     isPlaying: false,
     playMode: 'sequence',
     repeatQueue: false,
@@ -22,30 +24,48 @@ export function createInitialState() {
 
 export function hydrateState(rawState = {}) {
   const base = { ...createInitialState(), ...(isPlainObject(rawState) ? rawState : {}) };
-  const queue = normalizeTrackList(base.queue);
-  const searchResults = normalizeTrackList(base.searchResults);
-  const savedTracks = normalizeTrackList(Object.values(isPlainObject(base.tracksById) ? base.tracksById : {}));
-  const tracksById = rememberTracks({ tracksById: {} }, [...savedTracks, ...searchResults, ...queue]);
-  const favoriteIds = normalizeIdList(base.favoriteIds).filter((id) => tracksById[id]);
-  const recentTrackIds = normalizeIdList(base.recentTrackIds).filter((id) => tracksById[id]);
-  const playlists = normalizePlaylists(base.playlists, tracksById);
+  const renamedIds = new Map();
+  const restoreTrack = (raw) => {
+    // Before song metadata was separate, a direct track's artist was the uploader.
+    const legacy = raw?.url && !Object.hasOwn(raw, 'videoTitle') && raw.id === normalizeSourceId(raw);
+    const track = normalizeTrack(legacy ? {
+      ...raw,
+      videoTitle: raw.title === raw.id ? '' : raw.title,
+      uploader: raw.artist === '哔哩哔哩' ? '' : raw.artist,
+      artist: '',
+      title: ''
+    } : raw);
+    if (raw?.id && track.id && raw.id !== track.id) renamedIds.set(raw.id, track.id);
+    return track;
+  };
+  const searchResults = normalizeTrackList(base.searchResults, restoreTrack);
+  const savedTracks = normalizeTrackList(Object.values(isPlainObject(base.tracksById) ? base.tracksById : {}), restoreTrack);
+  const queue = normalizeTrackList(base.queue, restoreTrack);
+  const tracksById = rememberTracks({ tracksById: {} }, [...queue, ...searchResults, ...savedTracks]);
+  const restoreId = (id) => renamedIds.get(id) || id;
+  const restoreIds = (ids) => [...new Set(normalizeIdList(ids).map(restoreId))].filter((id) => Object.hasOwn(tracksById, id));
+  const favoriteIds = restoreIds(base.favoriteIds);
+  const recentTrackIds = restoreIds(base.recentTrackIds);
+  const playlists = normalizePlaylists(base.playlists, restoreIds);
   const selectedPlaylistId = playlists.some((playlist) => playlist.id === base.selectedPlaylistId)
     ? base.selectedPlaylistId
     : playlists[0]?.id || null;
-  const selectedTrackId = queue.some((track) => track.id === base.selectedTrackId) ? base.selectedTrackId : null;
+  const selectedTrackId = queue.find((track) => track.id === restoreId(base.selectedTrackId))?.id;
   const legacyMode = base.repeatOne ? 'one' : base.repeatQueue ? 'queue' : 'sequence';
   const playMode = PLAY_MODES.has(rawState?.playMode) ? rawState.playMode : legacyMode;
 
   return {
     ...base,
-    queue,
+    queue: queue.map((track) => tracksById[track.id]),
     favoriteIds,
     recentTrackIds,
     playlists,
     selectedPlaylistId,
-    searchResults,
+    searchResults: searchResults.map((track) => tracksById[track.id]),
     tracksById,
-    selectedTrackId,
+    selectedTrackId: selectedTrackId || queue[0]?.id || null,
+    playbackId: selectedTrackId && typeof base.playbackId === 'string' ? base.playbackId : null,
+    playbackPosition: selectedTrackId && Number.isFinite(base.playbackPosition) ? Math.max(0, base.playbackPosition) : 0,
     playMode,
     repeatQueue: playMode === 'queue' || playMode === 'shuffle',
     repeatOne: playMode === 'one',
@@ -53,19 +73,72 @@ export function hydrateState(rawState = {}) {
   };
 }
 
+const RECORDING_PREFIX = /^(?:在)?(?:百万(?:级|豪装)?|专业|顶级)?录音(?:室|棚)(?:大声听|试听|听)?\s*/i;
+const QUALITY_LABEL = /(?:hi[\s-]?res|音质|无损|录音[室棚]|音响|[48]k|杜比|高保真|纯享|歌词|重制|修复|official|\bmv\b|完整版|\blive\b|高码率)/i;
+
+function cleanSongPart(value) {
+  return value
+    .replace(/【([^】]+)】|\[([^\]]+)\]|[（(]([^）)]+)[）)]/g,
+      (full, square, ascii, parens) => QUALITY_LABEL.test(square || ascii || parens) ? '' : full)
+    .trim()
+    .replace(RECORDING_PREFIX, '')
+    .replace(/\s+(?:official\s+)?(?:music\s+video|mv)\s*$/i, '')
+    .replace(/^[\s·|丨:：—–-]+|[\s·|丨:：—–-]+$/g, '')
+    .trim();
+}
+
+function artistCandidate(value, uploader) {
+  const candidate = cleanSongPart(value)
+    .replace(/^【[^】]+】\s*(?=\S)/, '')
+    .replace(/^【([^】]+)】$/, '$1')
+    .split(/\s*[丨|“「『｜]\s*|\s+[-—–]\s+|[-—–][“‘"「]/)[0]
+    .trim();
+  if (!candidate || candidate === uploader || candidate.length > 48) return '';
+  if (QUALITY_LABEL.test(candidate) || /合集|盘点|推荐|听歌|音乐|单曲循环|翻唱|经典|这首|听过|演唱会|^吗$|[，,：:。！!？?《》【】]/.test(candidate)) return '';
+  return candidate;
+}
+
+export function parseSongMetadata(videoTitle, uploader = '') {
+  const text = stripHtml(videoTitle || '');
+  const quoted = text.match(/《([^《》]+(?:《[^《》]+》[^《》]*)?)》/);
+  if (quoted && !text.slice(quoted.index + quoted[0].length).includes('《')) {
+    const before = text.slice(0, quoted.index);
+    const after = text.slice(quoted.index + quoted[0].length);
+    const artist = artistCandidate(before, uploader) || artistCandidate(after, uploader);
+    const title = quoted[1].replace(/[（(]《[^》]+》[^）)]*曲[）)]$/, '').trim();
+    return { title, artist };
+  }
+  const cleaned = cleanSongPart(text).replace(/^【([^】]+\s+[-–—]\s+[^】]+)】.*$/, '$1');
+  const split = cleaned.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (split) {
+    const artist = artistCandidate(split[1], uploader);
+    if (artist) return { title: cleanSongPart(split[2]), artist };
+  }
+  return { title: cleaned || text, artist: '' };
+}
+
 export function normalizeTrack(raw = {}) {
   raw = raw || {};
-  const id = normalizeTrackId(raw);
-  const title = stripHtml(raw.title || raw.name || '未命名歌曲');
-  const artist = stripHtml(raw.artist || raw.author || raw.owner?.name || '哔哩哔哩');
+  const sourceId = normalizeSourceId(raw);
+  const uploader = stripHtml(raw.uploader || raw.author || raw.owner?.name || '');
+  const rawVideo = !Object.hasOwn(raw, 'videoTitle') && !raw.artist && (raw.author || raw.owner || /《/.test(raw.title));
+  const videoTitle = stripHtml(raw.videoTitle ?? (rawVideo ? raw.title || '' : ''));
+  const parsed = videoTitle && (rawVideo || !raw.title) ? parseSongMetadata(videoTitle, uploader) : null;
+  const title = parsed?.title || stripHtml(raw.title || raw.name || sourceId || '未命名歌曲');
+  const artist = stripHtml(raw.artist || parsed?.artist || '');
   const cover = normalizeCover(raw.cover || raw.pic || raw.thumbnail || '');
   const startTime = normalizeSegmentTime(raw.startTime);
   const endTime = normalizeSegmentTime(raw.endTime);
   const hasSegment = Number.isFinite(startTime) || Number.isFinite(endTime);
   const segmentDuration = Number.isFinite(startTime) && Number.isFinite(endTime) && endTime > startTime ? endTime - startTime : null;
   const duration = segmentDuration ? normalizeDuration(segmentDuration) : normalizeDuration(raw.duration || raw.length || '');
-  const url = raw.url || (id ? `https://www.bilibili.com/video/${id}` : '');
-  const track = { id, title, artist, cover, duration, url };
+  const page = getVideoPage(raw.url);
+  const id = normalizeTrackId(raw, sourceId, page, startTime, endTime);
+  const url = sourceId ? 'https://www.bilibili.com/video/' + sourceId + (page > 1 ? '?p=' + page : '') : '';
+  const track = { id, title, artist, videoTitle, uploader, cover, duration, url };
+  if (raw.metadataEdited) track.metadataEdited = true;
+
+  if (id && sourceId && id !== sourceId) track.bvid = sourceId;
 
   if (hasSegment) {
     if (Number.isFinite(startTime)) track.startTime = startTime;
@@ -89,12 +162,36 @@ function normalizeSegmentTime(value) {
   const seconds = parts.reduce((total, part) => total * 60 + part, 0);
   return Math.floor(seconds);
 }
-function normalizeTrackId(raw) {
+export function getVideoPage(value) {
+  if (!String(value).includes('?')) return 1;
+  try {
+    const url = new URL(value, 'https://www.bilibili.com/');
+    if (!/^https?:$/.test(url.protocol) || !/^(?:www\.|m\.)?bilibili\.com$/i.test(url.hostname)) return 1;
+    const page = Number(url.searchParams.get('p'));
+    return Number.isSafeInteger(page) && page > 1 ? page : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function normalizeTrackId(raw, sourceId, page, startTime, endTime) {
+  if (!sourceId) return '';
+  const songId = Number(raw.songId);
+  if (Number.isSafeInteger(songId) && songId > 0) return 'catalog-song-' + songId;
+  const rawId = String(raw.id || '').trim();
+  const trackId = String(raw.trackId || (/^(BV[0-9A-Za-z]+|av\d+|\d+)$/i.test(rawId) ? '' : rawId)).trim();
+  if (/^[A-Za-z0-9:_-]{1,160}$/.test(trackId) && !Object.hasOwn(Object.prototype, trackId)) return trackId;
+  const pageId = page > 1 ? sourceId + ':p' + page : sourceId;
+  const end = endTime > (startTime || 0) ? endTime : '';
+  return startTime || end ? pageId + ':t' + (startTime || 0) + '-' + end : pageId;
+}
+
+function normalizeSourceId(raw) {
   const rawId = String(raw.id || '').trim();
   if (/^(BV[0-9A-Za-z]+|av\d+)$/i.test(rawId)) return normalizePlayableId(rawId);
 
   const bvid = normalizePlayableId(String(raw.bvid || '').trim());
-  if (/^BV[0-9A-Za-z]+$/.test(bvid)) return bvid;
+  if (/^(BV[0-9A-Za-z]+|av\d+)$/i.test(bvid)) return bvid;
 
   const aid = String(raw.aid || '').replace(/^av/i, '').trim();
   if (/^\d+$/.test(aid)) return `av${aid}`;
@@ -110,7 +207,7 @@ function normalizePlayableId(id) {
 }
 
 export function addToQueue(state, rawTrack) {
-  const track = normalizeTrack(rawTrack);
+  const track = withLocalMetadata(state.tracksById, normalizeTrack(rawTrack));
   if (!track.id) return state;
 
   const exists = state.queue.some((item) => item.id === track.id);
@@ -125,6 +222,38 @@ export function addToQueue(state, rawTrack) {
   };
 }
 
+export function queueTrackNext(state, rawTrack) {
+  const track = withLocalMetadata(state.tracksById, normalizeTrack(rawTrack));
+  if (!track.id || track.id === state.selectedTrackId) return state;
+  if (!state.selectedTrackId) return addToQueue(state, track);
+  const queue = state.queue.filter((item) => item.id !== track.id);
+  const currentIndex = queue.findIndex((item) => item.id === state.selectedTrackId);
+  queue.splice(currentIndex + 1, 0, track);
+  return { ...state, queue, tracksById: rememberTracks(state, [track]), error: '' };
+}
+
+export function replaceQueue(state, tracks, startTrackId) {
+  const uniqueTracks = new Map(normalizeTrackList(tracks).map((track) => [track.id, track]));
+  const queue = [...uniqueTracks.values()].map((track) => withLocalMetadata(state.tracksById, track));
+  const first = queue.find((track) => track.id === startTrackId) || queue[0];
+  if (!first) return state;
+
+  const next = {
+    ...state,
+    queue,
+    tracksById: rememberTracks(state, queue),
+    selectedTrackId: first.id,
+    playbackId: null,
+    playbackPosition: 0,
+    isPlaying: false,
+    error: ''
+  };
+  if (state.playMode !== 'shuffle') return next;
+
+  const remaining = queue.filter((track) => track.id !== first.id);
+  return { ...next, queue: [first, ...shuffleQueue({ queue: remaining }).queue] };
+}
+
 export function createPlaylist(state, name, id = `playlist-${Date.now()}`) {
   const playlist = {
     id: String(id || '').trim(),
@@ -137,6 +266,33 @@ export function createPlaylist(state, name, id = `playlist-${Date.now()}`) {
     ...state,
     playlists: [...(state.playlists || []), playlist],
     selectedPlaylistId: playlist.id
+  };
+}
+
+export function importPlaylist(state, rawPlaylist) {
+  const remoteId = String(rawPlaylist?.id || '').trim();
+  const id = 'catalog-playlist-' + remoteId;
+  const name = String(rawPlaylist?.name || '').trim();
+  if (!remoteId || !name || !Array.isArray(rawPlaylist.tracks)) return state;
+  if (state.playlists.some((item) => item.id === id)) return state;
+
+  const tracks = rawPlaylist.tracks.flatMap((track) => {
+    const songId = Number(track?.songId);
+    if (!Number.isSafeInteger(songId) || songId <= 0) return [];
+    const normalized = normalizeTrack(track);
+    return normalized.id && normalized.bvid ? [normalized] : [];
+  });
+  if (!tracks.length) return state;
+  const playlist = {
+    id,
+    name,
+    trackIds: [...new Set(tracks.map((track) => track.id))]
+  };
+  return {
+    ...state,
+    playlists: [...state.playlists, playlist],
+    selectedPlaylistId: playlist.id,
+    tracksById: rememberTracks(state, tracks)
   };
 }
 
@@ -182,6 +338,11 @@ export function addTrackToPlaylist(state, playlistId, rawTrack) {
     )),
     tracksById: rememberTracks(state, [track])
   };
+}
+
+export function createPlaylistWithTrack(state, name, id, track) {
+  const next = createPlaylist(state, name, id);
+  return next === state ? state : addTrackToPlaylist(next, id, track);
 }
 
 export function removeTrackFromPlaylist(state, playlistId, trackId) {
@@ -238,6 +399,8 @@ export function clearQueue(state) {
     ...state,
     queue: [],
     selectedTrackId: null,
+    playbackId: null,
+    playbackPosition: 0,
     isPlaying: false,
     error: ''
   };
@@ -256,6 +419,8 @@ export function removeFromQueue(state, trackId) {
     ...state,
     queue,
     selectedTrackId: nextTrack?.id || null,
+    playbackId: null,
+    playbackPosition: 0,
     isPlaying: state.isPlaying && Boolean(nextTrack)
   };
 }
@@ -269,7 +434,13 @@ export function toggleFavorite(state, trackId) {
 
 export function selectTrack(state, trackId) {
   if (!state.queue.some((track) => track.id === trackId)) return state;
-  return { ...state, selectedTrackId: trackId, error: '' };
+  return {
+    ...state,
+    selectedTrackId: trackId,
+    playbackId: trackId === state.selectedTrackId ? state.playbackId : null,
+    playbackPosition: trackId === state.selectedTrackId ? state.playbackPosition : 0,
+    error: ''
+  };
 }
 
 export function nextTrack(state) {
@@ -281,7 +452,7 @@ export function previousTrack(state) {
 }
 
 export function markRecentlyPlayed(state, rawTrack) {
-  const track = normalizeTrack(rawTrack);
+  const track = withLocalMetadata(state.tracksById, normalizeTrack(rawTrack));
   if (!track.id) return state;
 
   const queue = state.queue.some((item) => item.id === track.id)
@@ -303,19 +474,35 @@ export function finishSelectedTrack(state, endedTrackId = null) {
   if (state.repeatOne) return { ...state, selectedTrackId: state.selectedTrackId, isPlaying: state.isPlaying };
 
   const nextTrack = state.queue[currentIndex + 1] || (state.repeatQueue ? state.queue[0] : null);
-  return {
-    ...state,
-    selectedTrackId: nextTrack?.id || null,
-    isPlaying: state.isPlaying && Boolean(nextTrack)
-  };
+  if (!nextTrack) return { ...setPlaying(state, false), playbackPosition: 0 };
+  return selectTrack(state, nextTrack.id);
 }
 export function setSearchResults(state, rawResults) {
-  const searchResults = rawResults.map(normalizeTrack).filter((track) => track.id);
+  const searchResults = normalizeTrackList(rawResults).map((track) => withLocalMetadata(state.tracksById, track));
   return {
     ...state,
     searchResults,
     tracksById: rememberTracks(state, searchResults),
     error: ''
+  };
+}
+
+export function updateTrackMetadata(state, trackOrId, fields) {
+  const incoming = typeof trackOrId === 'string' ? null : normalizeTrack(trackOrId);
+  const id = incoming?.id || trackOrId;
+  const track = findTrackById(state, id) || incoming;
+  if (!track?.id) throw new Error('找不到这首歌');
+  const title = stripHtml(fields?.title || '');
+  const artist = stripHtml(fields?.artist || '');
+  if (!title) throw new Error('请输入歌名');
+  if (title.length > 200 || artist.length > 120) throw new Error('歌名或歌手过长');
+  const edited = { ...track, title, artist, metadataEdited: true };
+  const replace = (item) => item.id === track.id ? edited : item;
+  return {
+    ...state,
+    queue: state.queue.map(replace),
+    searchResults: state.searchResults.map(replace),
+    tracksById: { ...state.tracksById, [track.id]: edited }
   };
 }
 
@@ -365,16 +552,147 @@ export function getRecentTracks(state) {
     .filter(Boolean);
 }
 
+function libraryTrackIds({ favoriteIds, playlists }) {
+  const ids = new Set(favoriteIds);
+  for (const list of playlists) {
+    for (const id of list.trackIds) ids.add(id);
+  }
+  return ids;
+}
+
+export function compactState(state) {
+  const ids = libraryTrackIds(state);
+  for (const item of state.queue) ids.add(item.id);
+  for (const item of state.searchResults) ids.add(item.id);
+  for (const id of state.recentTrackIds) ids.add(id);
+  if (state.selectedTrackId) ids.add(state.selectedTrackId);
+  const entries = Object.entries(state.tracksById);
+  const kept = entries.filter(([id, track]) => ids.has(id) || track.metadataEdited);
+  return kept.length === entries.length ? state : { ...state, tracksById: Object.fromEntries(kept) };
+}
+
+const BACKUP_FORMAT = 'GingerPlayer';
+const BACKUP_VERSION = 1;
+const COVER_URL = /^https:\/\/(?:[a-z\d-]+\.)*(?:hdslb|biliimg)\.com\/[^\s\\]*$/i;
+
+export function exportLibrary(state) {
+  const { favoriteIds, playlists, tracksById } = hydrateState(state);
+  const ids = libraryTrackIds({ favoriteIds, playlists });
+  const tracks = Object.values(tracksById)
+    .filter((track) => ids.has(track.id) || track.metadataEdited)
+    .map((track) => COVER_URL.test(track.cover) ? track : { ...track, cover: '' });
+  return { format: BACKUP_FORMAT, version: BACKUP_VERSION, favoriteIds, playlists, tracks };
+}
+
+function requireBackup(valid) {
+  if (!valid) throw new Error('音乐库备份格式不正确或数据不完整');
+}
+
+function checkFields(value, allowed) {
+  requireBackup(isPlainObject(value) && Object.keys(value).every((key) => allowed.includes(key)));
+}
+
+function readBackupTrack(raw) {
+  checkFields(raw, ['id', 'bvid', 'url', 'title', 'artist', 'videoTitle', 'uploader', 'cover', 'duration',
+    'startTime', 'endTime', 'metadataEdited']);
+  for (const key of ['title', 'artist', 'videoTitle', 'uploader', 'duration', 'cover', 'url', 'id']) {
+    requireBackup(typeof raw[key] === 'string' && raw[key].length <= 2048);
+  }
+  requireBackup(raw.title.trim() && (!raw.cover || COVER_URL.test(raw.cover)));
+  requireBackup(!raw.duration || /^\d{1,6}:[0-5]\d(?::[0-5]\d)?$/.test(raw.duration));
+  requireBackup(raw.metadataEdited === undefined || typeof raw.metadataEdited === 'boolean');
+  for (const time of [raw.startTime, raw.endTime]) {
+    requireBackup(time === undefined || (Number.isSafeInteger(time) && time >= 0));
+  }
+  requireBackup(raw.endTime === undefined || raw.endTime > (raw.startTime || 0));
+
+  // Rebuild the ID and video URL from source, page and clip rather than trusting aliases in a file.
+  const source = raw.bvid ?? raw.id;
+  requireBackup(typeof source === 'string' && /^(BV[0-9a-zA-Z]{2,32}|av\d{1,20})$/.test(source));
+  const catalogId = /^catalog-song-([1-9]\d*)$/.exec(raw.id);
+  const track = normalizeTrack({ ...raw, id: source, songId: catalogId?.[1] });
+  requireBackup(track.id === raw.id && track.url === raw.url && track.title);
+  return track;
+}
+
+function readBackup(backup) {
+  checkFields(backup, ['format', 'version', 'tracks', 'favoriteIds', 'playlists']);
+  requireBackup(backup.format === BACKUP_FORMAT);
+  if (backup.version !== BACKUP_VERSION) throw new Error('不支持此音乐库备份版本');
+  requireBackup(Array.isArray(backup.tracks) && backup.tracks.length <= 30000);
+  requireBackup(Array.isArray(backup.playlists) && backup.playlists.length <= 5000);
+  const tracks = new Map();
+  for (const raw of backup.tracks) {
+    const track = readBackupTrack(raw);
+    requireBackup(!tracks.has(track.id));
+    tracks.set(track.id, track);
+  }
+  const readIds = (ids) => {
+    requireBackup(Array.isArray(ids) && ids.length <= tracks.size && new Set(ids).size === ids.length);
+    requireBackup(ids.every((id) => tracks.has(id)));
+    return [...ids];
+  };
+  const favoriteIds = readIds(backup.favoriteIds);
+  const seen = new Set();
+  const playlists = backup.playlists.map((list) => {
+    checkFields(list, ['id', 'name', 'trackIds']);
+    const { id, name } = list;
+    requireBackup(typeof id === 'string' && /^[\w:-]{1,160}$/.test(id) && !Object.hasOwn(Object.prototype, id) && !seen.has(id));
+    requireBackup(typeof name === 'string' && name.trim() && name.length <= 200);
+    seen.add(id);
+    return { id, name: name.trim(), trackIds: readIds(list.trackIds) };
+  });
+  const referenced = libraryTrackIds({ favoriteIds, playlists });
+  for (const track of tracks.values()) requireBackup(referenced.has(track.id) || track.metadataEdited);
+  return { tracks, favoriteIds, playlists };
+}
+
+export function mergeLibrary(state, backup) {
+  const incoming = readBackup(backup);
+  const existingLists = new Set(state.playlists.map((list) => list.id));
+  const playlists = [...state.playlists, ...incoming.playlists.filter((list) => !existingLists.has(list.id))];
+  const favoriteIds = [...new Set([...state.favoriteIds, ...incoming.favoriteIds])];
+  const referenced = libraryTrackIds({ favoriteIds, playlists });
+  const tracksById = { ...state.tracksById };
+  for (const track of incoming.tracks.values()) {
+    const saved = tracksById[track.id];
+    if (!saved && (referenced.has(track.id) || track.metadataEdited)) tracksById[track.id] = track;
+    if (saved && !saved.metadataEdited && track.metadataEdited) {
+      tracksById[track.id] = { ...saved, title: track.title, artist: track.artist, metadataEdited: true };
+    }
+  }
+  const restored = (track) => tracksById[track.id] || track;
+  return {
+    ...state, favoriteIds, playlists, tracksById,
+    selectedPlaylistId: state.selectedPlaylistId || playlists[0]?.id || null,
+    queue: state.queue.map(restored),
+    searchResults: state.searchResults.map(restored)
+  };
+}
+
 function findTrackById(state, id) {
-  return state.queue.find((track) => track.id === id)
+  return state.tracksById?.[id]
+    || state.queue.find((track) => track.id === id)
     || state.searchResults.find((track) => track.id === id)
-    || state.tracksById?.[id]
     || null;
+}
+
+function withLocalMetadata(tracksById, track) {
+  const saved = tracksById[track.id];
+  if (!saved) return track;
+  if (saved.url === track.url) {
+    if (track.title === (track.bvid || track.id) && !track.videoTitle && !track.metadataEdited) return saved;
+    if (!track.videoTitle && saved.videoTitle) {
+      track = { ...track, videoTitle: saved.videoTitle, uploader: track.uploader || saved.uploader, cover: track.cover || saved.cover };
+    }
+  }
+  if (!saved.metadataEdited) return track;
+  return { ...track, title: saved.title, artist: saved.artist, metadataEdited: true };
 }
 
 function rememberTracks(state, tracks) {
   return tracks.reduce((tracksById, track) => {
-    if (track.id) tracksById[track.id] = track;
+    if (track.id) tracksById[track.id] = withLocalMetadata(tracksById, track);
     return tracksById;
   }, { ...(state.tracksById || {}) });
 }
@@ -408,9 +726,9 @@ function decodeHtmlEntities(value) {
   return value.replace(/&([a-z]+|#39);/gi, (match, entity) => entities[entity.toLowerCase()] || match);
 }
 
-function normalizeTrackList(values) {
+function normalizeTrackList(values, normalize = normalizeTrack) {
   if (!Array.isArray(values)) return [];
-  return values.map(normalizeTrack).filter((track) => track.id);
+  return values.map(normalize).filter((track) => track.id);
 }
 
 function normalizeIdList(values) {
@@ -418,7 +736,7 @@ function normalizeIdList(values) {
   return values.filter((id) => typeof id === 'string' && id.trim());
 }
 
-function normalizePlaylists(values, tracksById) {
+function normalizePlaylists(values, restoreIds) {
   if (!Array.isArray(values)) return [];
   const seen = new Set();
 
@@ -431,7 +749,7 @@ function normalizePlaylists(values, tracksById) {
     return [{
       id,
       name,
-      trackIds: [...new Set(normalizeIdList(value.trackIds))].filter((trackId) => tracksById[trackId])
+      trackIds: restoreIds(value.trackIds)
     }];
   });
 }

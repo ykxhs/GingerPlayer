@@ -19,11 +19,27 @@ test('falls back to memory when Chrome storage save fails', async () => {
     }
   };
 
-  await saveState(state);
+  assert.equal(await saveState(state), false);
 
   assert.deepEqual(await loadState(fallback), state);
+  await assert.rejects(loadState(fallback, { strict: true }), /无法读取本地音乐库/);
   delete globalThis.chrome;
 });
+
+test('strict loading supports first use and a successful Chrome write', async (t) => {
+  const fallback = { queue: [], favoriteIds: [] };
+  const state = { queue: [{ id: 'av123' }], favoriteIds: ['av123'] };
+  let stored = {};
+  globalThis.chrome = { storage: { local: {
+    async get() { return stored; },
+    async set(data) { stored = data; }
+  } } };
+  t.after(() => { delete globalThis.chrome; });
+  assert.deepEqual(await loadState(fallback, { strict: true }), fallback);
+  assert.equal(await saveState(state), true);
+  assert.deepEqual(await loadState(fallback, { strict: true }), state);
+});
+
 test('falls back to default collection fields when stored state is corrupt', async () => {
   const fallback = {
     queue: [],
@@ -68,7 +84,7 @@ test('normalizes in-memory fallback state when Chrome storage is absent', async 
   const fallback = { queue: [], favoriteIds: [], tracksById: {}, selectedTrackId: null };
   delete globalThis.chrome;
 
-  await saveState({ queue: null, favoriteIds: null, tracksById: null, selectedTrackId: 'BV1xx411c7mD' });
+  assert.equal(await saveState({ queue: null, favoriteIds: null, tracksById: null, selectedTrackId: 'BV1xx411c7mD' }), true);
   const state = await loadState(fallback);
 
   assert.deepEqual(state.queue, []);

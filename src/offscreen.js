@@ -1,42 +1,49 @@
 const audio = document.querySelector('#audioPlayer');
 
 let track = null;
+let playbackId = null;
 let startTime = 0;
 let endTime = 0;
 let endedSent = false;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.target !== 'offscreen') return false;
+  if (message?.target !== 'offscreen') return false;
   handleMessage(message).then(sendResponse).catch((error) => {
     sendResponse({ ok: false, error: error.message || '后台播放器操作失败' });
   });
   return true;
 });
 
-audio.addEventListener('play', () => notifyPlaybackState(true));
-audio.addEventListener('pause', () => notifyPlaybackState(false));
-audio.addEventListener('ended', finishTrack);
+audio.addEventListener('play', () => updateMediaPlaybackState());
+audio.addEventListener('pause', () => updateMediaPlaybackState());
+audio.addEventListener('ended', () => {
+  if (audio.ended) finishTrack();
+});
 audio.addEventListener('timeupdate', () => {
-  if (endTime > startTime && audio.currentTime >= endTime - 0.1) finishTrack();
+  if (!audio.paused && endTime > startTime && audio.currentTime >= endTime - 0.1) finishTrack();
   updateMediaPosition();
 });
 audio.addEventListener('error', () => {
+  if (!track || !audio.error) return;
   chrome.runtime.sendMessage({
     target: 'background',
     type: 'OFFSCREEN_PLAYBACK_ERROR',
-    trackId: track?.id || null,
-    error: audio.error?.message || '音频加载失败'
+    trackId: track.id,
+    playbackId,
+    error: '音频加载失败，可重试或切换下一首'
   }).catch(() => {});
 });
 
 async function handleMessage(message) {
   if (message.action === 'play') return playAudio(message);
+  if (message.action === 'stop') return stopAudio();
   if (message.action === 'pause') {
     audio.pause();
     return status();
   }
   if (message.action === 'resume') {
-    await audio.play();
+    setVolume(message.volume);
+    await playWithTimeout();
     return status();
   }
   if (message.action === 'seekTo') {
@@ -47,26 +54,73 @@ async function handleMessage(message) {
     setVolume(message.volume);
     return status();
   }
+  if (message.action === 'updateMetadata') {
+    if (message.playbackId === playbackId && track?.id === message.track?.id) {
+      track = message.track;
+      updateMediaSession(track);
+    }
+    return status();
+  }
   if (message.action === 'getStatus') return status();
   throw new Error('未知的后台播放操作');
 }
 
+async function playWithTimeout() {
+  let timer;
+  try {
+    await Promise.race([audio.play(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('连接音频超时，请重试')), 12000);
+    })]);
+  } catch (error) {
+    audio.pause();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function playAudio(message) {
+  const audioUrl = message.source?.audioUrl;
+  if (!audioUrl) throw new Error('没有可播放的音频地址');
   track = message.track || null;
+  playbackId = message.playbackId;
   startTime = validTime(track?.startTime);
-  const requestedEnd = validTime(track?.endTime);
-  endTime = requestedEnd > startTime ? requestedEnd : Number(message.source?.duration) || 0;
+  endTime = 0;
   endedSent = false;
   setVolume(message.volume);
   updateMediaSession(message.source);
 
-  audio.src = message.source?.audioUrl || '';
-  if (!audio.src) throw new Error('没有可播放的音频地址');
+  try {
+    audio.src = audioUrl;
+    audio.load();
+    await waitForMetadata();
+    const duration = validTime(audio.duration) || validTime(message.source.duration);
+    if (duration && startTime >= duration) throw new Error('片段开始时间超出音频时长');
+    const requestedEnd = validTime(track?.endTime);
+    if (requestedEnd > startTime) endTime = Math.min(requestedEnd, duration || requestedEnd);
+    if (startTime || message.currentTime) await seekTo(message.currentTime);
+    await playWithTimeout();
+    return status();
+  } catch (error) {
+    stopAudio();
+    throw error;
+  }
+}
+
+function stopAudio() {
+  track = null;
+  playbackId = null;
+  startTime = 0;
+  endTime = 0;
+  endedSent = false;
+  audio.pause();
+  audio.removeAttribute('src');
   audio.load();
-  await waitForMetadata();
-  const relativeTime = Math.max(0, Number(message.currentTime) || 0);
-  audio.currentTime = startTime + relativeTime;
-  await audio.play();
+  if (navigator.mediaSession) {
+    navigator.mediaSession.metadata = null;
+    navigator.mediaSession.setPositionState?.();
+  }
+  updateMediaPlaybackState();
   return status();
 }
 
@@ -114,7 +168,8 @@ function finishTrack() {
   chrome.runtime.sendMessage({
     target: 'background',
     type: 'OFFSCREEN_TRACK_ENDED',
-    trackId: track.id
+    trackId: track.id,
+    playbackId
   }).catch(() => {});
 }
 
@@ -122,7 +177,9 @@ function status() {
   return {
     ok: true,
     paused: audio.paused,
+    ended: endedSent || audio.ended,
     trackId: track?.id || null,
+    playbackId,
     currentTime: Math.max(0, (Number(audio.currentTime) || 0) - startTime),
     duration: clipDuration(),
     volume: audio.volume
@@ -156,27 +213,19 @@ function validTime(value) {
   return Number.isFinite(numeric) && numeric >= 0 ? numeric : 0;
 }
 
-function notifyPlaybackState(isPlaying) {
-  updateMediaPlaybackState(isPlaying);
-  chrome.runtime.sendMessage({
-    target: 'background',
-    type: 'OFFSCREEN_PLAYBACK_STATE',
-    isPlaying,
-    trackId: track?.id || null
-  }).catch(() => {});
-}
-
 function updateMediaSession(source) {
   if (!('mediaSession' in navigator)) return;
   navigator.mediaSession.metadata = new MediaMetadata({
-    title: source?.title || track?.title || 'GingerPlayer',
-    artist: source?.artist || track?.artist || '哔哩哔哩',
+    title: track?.title || source?.title || 'GingerPlayer',
+    artist: track?.artist || source?.artist || '未知歌手',
     artwork: source?.cover ? [{ src: source.cover }] : []
   });
-  navigator.mediaSession.setActionHandler('play', () => audio.play());
-  navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+  navigator.mediaSession.setActionHandler('play', () => sendMediaCommand('play'));
+  navigator.mediaSession.setActionHandler('pause', () => sendMediaCommand('pause'));
   navigator.mediaSession.setActionHandler('seekto', (details) => {
-    seekTo(details.seekTime).catch(() => {});
+    chrome.runtime.sendMessage({
+      target: 'background', type: 'SEEK_PLAYBACK', currentTime: details.seekTime, playbackId
+    }).catch(() => {});
   });
   navigator.mediaSession.setActionHandler('nexttrack', () => sendMediaCommand('next-track'));
   navigator.mediaSession.setActionHandler('previoustrack', () => sendMediaCommand('previous-track'));
@@ -186,8 +235,8 @@ function sendMediaCommand(command) {
   chrome.runtime.sendMessage({ target: 'background', type: 'MEDIA_SESSION_COMMAND', command }).catch(() => {});
 }
 
-function updateMediaPlaybackState(isPlaying) {
-  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+function updateMediaPlaybackState() {
+  if (navigator.mediaSession) navigator.mediaSession.playbackState = !track ? 'none' : audio.paused ? 'paused' : 'playing';
 }
 
 function updateMediaPosition() {

@@ -1,63 +1,27 @@
-# Chrome 后台播放手动验收
+# GingerPlayer 开发与验收
 
-## 验收记录
+日常安装见[用户指南](../README.md)。开发时可以在 `chrome://extensions` 加载项目根目录。扩展本身使用原生 ES 模块，无须构建。
 
-- 日期：
-- 测试人：
-- Chrome 版本：
-- 扩展 ID：
-- 测试 BV号：
-- 结果：通过 / 失败
-- 问题备注：
+## 运行检查
 
-## 准备
+使用 Node.js 24。Windows PowerShell 下可用 `npm.cmd` 代替 `npm`。
 
-1. 运行 `npm.cmd test`、`npm.cmd run check` 和 `npm.cmd run diagnose`。
-2. 在 `chrome://extensions` 开启开发者模式。
-3. 加载 `D:\develop\GingerPlayer`。
-4. 打开扩展弹窗。
+```sh
+npm test
+npm run check
+npm run diagnose
+npm run extension:smoke
+npm run visual:smoke
+```
 
-预期：弹窗所有界面文字为中文，显示“就绪”，播放按钮在未选歌时不可用。
+Chrome 冒烟测试在独立临时配置中加载扩展，检查歌单、曲库搜索、收藏、改名以及歌单副本隔离。可用 `CHROME_PATH` 指定 Chrome。截图输出在 `artifacts/`。设置 `GINGER_LIVE=1` 可静音验证实际曲库刷新、B 站音频、关闭弹窗、暂停、跳转和自动切歌，需要能访问相关站点。
 
-## 后台播放
+## 发布前
 
-1. 搜索一个可播放的 BV号或 `av170001`。
-2. 点击搜索结果标题或播放按钮。
-3. 确认没有新建、跳转或激活哔哩哔哩视频标签页。
-4. 关闭扩展弹窗并等待 10 秒。
-5. 再次打开弹窗。
+1. 更新 `src/data/catalog.json` 后，运行 `node scripts/catalog-guide.js` 重新生成[曲目表](catalog.md)。用 `node scripts/catalog-guide.js --check` 检查一致性。
+2. 同步 `manifest.json`、`package.json`、用户指南和版本说明。新增运行时文件时更新 `scripts/package.ps1` 的打包清单。
+3. 在 PowerShell 运行 `& .\scripts\package.ps1`。脚本写入 `downloads/GingerPlayer.zip`、检查解压后的文件哈希，并把当前进程的 `GINGER_EXTENSION_DIR` 设置为验证目录。
+4. 在同一个 PowerShell 会话执行 `npm.cmd run visual:smoke` 验证解压包，审阅三张截图并更新用户指南图片。
+5. 手动检查 B 站视频页的「当前视频」、快捷键和浏览器媒体控件。导出个人备份，在独立浏览器配置中导入两次，确认没有复制歌单或覆盖已有歌曲编辑。
 
-预期：音频由 offscreen 页面继续后台播放；重新打开弹窗后仍显示“正在播放”，进度继续前进。
-
-## 播放控制
-
-1. 测试暂停和继续播放。
-2. 拖动进度条。
-3. 调整音量至 20% 和 80%。
-4. 添加至少三首歌曲，测试上一首、下一首和随机排序。
-
-预期：操作作用于后台音频，不打开视频页面；状态和进度与实际播放一致。
-
-## 片段播放
-
-1. 搜索 `BV号#00:15-01:45`。
-2. 开始播放并观察曲目卡片。
-3. 等待播放到 1:45。
-
-预期：卡片显示 `片段 0:15-1:45`，从 15 秒处开始，播放 90 秒后自动结束或切到下一首。
-
-## 队列与持久化
-
-1. 测试队列循环和单曲循环。
-2. 收藏一首歌曲并播放，随后从队列移除。
-3. 关闭并重新打开弹窗。
-
-预期：循环模式有效；收藏、最近播放、队列和音量均能恢复。
-
-## 当前页面添加
-
-1. 手动打开一个哔哩哔哩视频页面。
-2. 点击“添加当前哔哩哔哩视频”。
-3. 播放刚加入的歌曲。
-
-预期：当前视频被加入队列；播放仍由扩展后台完成，原页面不会被自动激活或跳转。
+`src/background.js` 串行处理播放和个人数据变更。`src/offscreen.js` 管理媒体元素和系统媒体控件。`src/core/catalog.js` 读取随包曲库和远程更新，界面只在主动请求时搜索 B 站。可选的曲库服务见[服务说明](../server/README.md)。

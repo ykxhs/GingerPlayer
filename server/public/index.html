@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="description" content="浏览 GingerPlayer 精选歌单，按歌名、歌手或 UP 主查找哔哩哔哩音乐。">
+    <title>精选曲库 · GingerPlayer</title>
+    <link rel="icon" href="icon-48.png">
+    <link rel="stylesheet" href="library.css">
+    <script type="module" src="library.js"></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <nav aria-label="GingerPlayer">
+        <a class="wordmark" href="./"><img src="icon-48.png" width="38" height="38" alt="">GingerPlayer</a>
+        <a class="project-link" href="https://github.com/ykxhs/GingerPlayer">GitHub</a>
+        <a class="install" href="https://github.com/ykxhs/GingerPlayer/releases/latest">下载扩展</a>
+      </nav>
+    </header>
+    <main>
+      <section id="featured" aria-labelledby="playlistHeading" hidden>
+        <h1 id="playlistHeading">精选歌单</h1>
+        <div id="playlists"></div>
+      </section>
+      <section aria-labelledby="songHeading">
+        <div class="song-heading">
+          <div class="section-title">
+            <h2 id="songHeading">全部歌曲</h2>
+            <span id="songCount" role="status"></span>
+            <button id="allSongs" type="button" hidden>查看全部</button>
+          </div>
+          <label class="search">
+            <span class="sr-only">搜索歌名、歌手、UP 主或 BV 号</span>
+            <input id="query" type="search" placeholder="搜索歌名、歌手、UP 主或 BV 号" autocomplete="off" disabled>
+          </label>
+        </div>
+        <div class="columns" aria-hidden="true">
+          <span>歌曲</span>
+          <span>歌手</span>
+          <span>视频来源</span>
+          <span>时长</span>
+        </div>
+        <ol id="songs"></ol>
+        <div id="empty">
+          <span id="feedback" role="status">正在读取曲库…</span>
+          <button id="retry" type="button" hidden>重新加载</button>
+        </div>
+      </section>
+    </main>
+    <template id="songRow">
+      <li>
+        <div class="song">
+          <img alt="" width="48" height="48" loading="lazy">
+          <div class="song-info">
+            <strong></strong>
+            <span class="mobile-artist"></span>
+          </div>
+        </div>
+        <span class="artist"></span>
+        <details>
+          <summary></summary>
+          <div class="source"></div>
+        </details>
+        <span class="duration"></span>
+        <a class="play" target="_blank" rel="noopener noreferrer"></a>
+      </li>
+    </template>
+  </body>
+</html>

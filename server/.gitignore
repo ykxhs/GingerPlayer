@@ -1,0 +1,5 @@
+/public/catalog.json
+/public/playlist-art.png
+.dev.vars.*
+.env
+.env.*

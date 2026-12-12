@@ -1,6 +1,6 @@
 import { normalizeTrack } from './player-state.js';
 
-export function mapBilibiliSearchResults(payload) {
+export function mapBilibiliSearchResults(payload, keyword = '') {
   if (payload?.code && payload.code !== 0) {
     throw new Error(formatBilibiliSearchError(payload.message));
   }
@@ -8,28 +8,56 @@ export function mapBilibiliSearchResults(payload) {
   const results = payload?.data?.result;
   if (!Array.isArray(results)) return [];
 
-  return results.map(normalizeBilibiliResult).filter((track) => track.id).slice(0, 12);
+  const query = String(keyword).toLowerCase().replace(/\s+/g, '');
+  const candidates = new Map();
+  for (const result of results) {
+    const track = normalizeBilibiliResult(result);
+    if (!track.id) continue;
+    const score = searchScore(track, query);
+    if (!candidates.has(track.id) || candidates.get(track.id).score < score) candidates.set(track.id, { track, score });
+  }
+  return [...candidates.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 12)
+    .map(({ track }) => track);
+}
+
+function searchScore(track, query) {
+  const title = track.title.toLowerCase().replace(/\s+/g, '');
+  const artist = track.artist.toLowerCase().replace(/\s+/g, '');
+  let score = 0;
+  if (query && (title === query || artist + title === query || title + artist === query)) score += 10;
+  if (track.uploader === 'JLRS-LeoFM') score += 4;
+  if (/录音室|录音棚|官方\s*MV|official\s*(?:music\s*)?video/i.test(track.videoTitle)) score += 2;
+  if (artist) score += 1;
+  if (/合集|串烧|歌单|伴奏|混剪|盘点|教学|教程|小时/.test(track.videoTitle)) score -= 5;
+  return score;
 }
 
 export function formatBilibiliSearchError(message = '') {
   if (/banned|412|limit|denied|blocked/i.test(message)) {
-    return '哔哩哔哩搜索暂时受限，可使用右上角按钮前往站内搜索。';
+    return '哔哩哔哩搜索暂时受限，可直接粘贴 BV 号或视频链接。';
   }
-  return message || '哔哩哔哩搜索暂时不可用，可使用右上角按钮前往站内搜索。';
+  return message || '哔哩哔哩搜索暂时不可用，可直接粘贴 BV 号或视频链接。';
 }
 
 function normalizeBilibiliResult(result) {
-  const source = result?.arcurl || result?.url || result?.bvid || result?.aid || '';
-  const id = extractVideoId(source);
-  const url = id ? createVideoUrl(id, source) : result?.url || result?.arcurl;
-  return normalizeTrack({ ...result, id: id || result?.id, url });
+  const url = result?.arcurl || result?.url;
+  const id = extractVideoId(result?.bvid) || extractVideoId(url) || extractVideoId(result?.id);
+  return normalizeTrack({
+    id, aid: result?.aid, url,
+    videoTitle: result?.title,
+    uploader: result?.author || result?.owner?.name,
+    pic: result?.pic,
+    duration: result?.duration || result?.length
+  });
 }
 
 export function createTrackFromInput(input) {
   const raw = String(input || '').trim();
   const id = extractVideoId(raw);
   if (!id) return null;
-  return normalizeTrack({ id, title: id, author: '哔哩哔哩', url: createVideoUrl(id, raw), ...parseSegmentFragment(raw) });
+  return normalizeTrack({ id, url: raw, ...parseSegmentFragment(raw) });
 }
 
 export function createTrackFromTab(tab) {
@@ -38,36 +66,30 @@ export function createTrackFromTab(tab) {
 
   return normalizeTrack({
     id,
-    title: cleanBilibiliTitle(tab?.title) || id,
-    author: '哔哩哔哩',
-    url: createVideoUrl(id, tab?.url || '')
+    videoTitle: cleanBilibiliTitle(tab?.title),
+    url: tab.url
   });
 }
 
-
 function parseSegmentFragment(input) {
   const fragment = String(input || '').split('#')[1] || '';
-  const [start, end] = fragment.split('-').map((part) => part?.trim()).filter(Boolean);
-  return start ? { startTime: start, ...(end ? { endTime: end } : {}) } : {};
+  if (!/^[\d:-]/.test(fragment)) return {};
+  const parts = fragment.split('-').map((part) => part.trim());
+  const [startTime, endTime] = parts.map((part) => {
+    if (!/^\d+(?::[0-5]?\d){0,2}$/.test(part)) throw new Error('片段时间格式应为 #00:15-01:45');
+    const seconds = part.split(':').reduce((seconds, value) => seconds * 60 + Number(value), 0);
+    if (!Number.isSafeInteger(seconds)) throw new Error('片段时间超出范围');
+    return seconds;
+  });
+  if (parts.length > 2 || endTime <= startTime) throw new Error('片段结束时间应晚于开始时间');
+  return { startTime, endTime };
 }
+
 function extractVideoId(value) {
-  const match = String(value || '').match(/(?:video\/)?(BV[0-9A-Za-z]+|av\d+)/i);
+  const match = String(value || '').trim().match(/^(?:(?:https?:)?\/\/(?:(?:www|m)\.)?bilibili\.com\/video\/)?(BV\d[0-9A-Za-z]+|av\d+)(?=\/?(?:[?#]|$))/i);
   if (!match) return '';
   const id = match[1];
-  const prefix = id.slice(0, 2).toLowerCase();
-  if (prefix === 'av') return `av${id.slice(2)}`;
-  if (prefix === 'bv') return `BV${id.slice(2)}`;
-  return id;
-}
-function createVideoUrl(id, source = '') {
-  const url = new URL(`https://www.bilibili.com/video/${id}`);
-  try {
-    const sourceUrl = new URL(String(source).startsWith('//') ? `https:${source}` : source);
-    const page = sourceUrl.searchParams.get('p');
-    if (/^[1-9]\d*$/.test(page || '') && Number(page) > 1) url.searchParams.set('p', page);
-  } catch {
-  }
-  return url.toString();
+  return (id.toLowerCase().startsWith('av') ? 'av' : 'BV') + id.slice(2);
 }
 
 function cleanBilibiliTitle(title = '') {

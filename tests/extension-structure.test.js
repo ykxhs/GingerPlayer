@@ -29,12 +29,13 @@ test('manifest grants offscreen audio permissions without page injection', () =>
   const manifest = JSON.parse(readText('manifest.json'));
 
   assert.ok(manifest.permissions.includes('storage'));
-  assert.ok(manifest.permissions.includes('tabs'));
+  assert.ok(!manifest.permissions.includes('tabs'));
   assert.ok(manifest.permissions.includes('offscreen'));
   assert.ok(manifest.permissions.includes('declarativeNetRequestWithHostAccess'));
   assert.ok(!manifest.permissions.includes('scripting'));
   assert.equal(manifest.content_scripts, undefined);
   assert.ok(manifest.host_permissions.includes('https://api.bilibili.com/*'));
+  assert.ok(manifest.host_permissions.includes('https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/*'));
   assert.ok(manifest.host_permissions.includes('https://*.bilivideo.com/*'));
 });
 
@@ -72,7 +73,8 @@ test('background resolves audio and sends playback controls to the offscreen doc
   assert.match(background, /action: 'play'/);
   assert.match(background, /action: 'pause'/);
   assert.match(background, /action: 'getStatus'/);
-  assert.match(background, /saveState\(setPlaying\(markRecentlyPlayed\(nextState, next\), true\)\)/);
+  assert.match(background, /saveState\(compactState\(state\)\)/);
+  assert.doesNotMatch(readText('src/popup.js'), /\bsaveState\b/);
   assert.doesNotMatch(background, /GINGER_PLAY|sendToPlaybackTab|chrome\.tabs\.update|chrome\.tabs\.create/);
 });
 
@@ -82,109 +84,52 @@ test('offscreen document owns the audio element and playback lifecycle', () => {
 
   assert.match(html, /<audio id="audioPlayer"/);
   assert.match(html, /src="src\/offscreen\.js"/);
-  assert.match(script, /message\.target !== 'offscreen'/);
+  assert.match(script, /message\?\.target !== 'offscreen'/);
   assert.match(script, /audio\.play\(\)/);
   assert.match(script, /audio\.pause\(\)/);
-  assert.match(script, /audio\.currentTime = startTime \+ relativeTime/);
+  assert.match(script, /const targetTime = startTime \+ clamped/);
   assert.match(script, /await seekTo\(message\.currentTime\)/);
   assert.match(script, /addEventListener\('seeked', onSeeked/);
   assert.match(script, /OFFSCREEN_TRACK_ENDED/);
   assert.match(script, /navigator\.mediaSession/);
 });
 
-test('popup is presented in Chinese', () => {
+test('popup has distinct views, browsable playlists, search and keyboard-accessible playback', () => {
   const html = readText('popup.html');
-  const popup = readText('src/popup.js');
-
-  assert.match(html, /<html lang="zh-CN">/);
-  for (const phrase of ['哔哩哔哩音乐', '添加当前哔哩哔哩视频', '播放队列', '搜索结果', '收藏', '最近播放', '音量']) {
-    assert.match(html, new RegExp(phrase));
+  assert.match(html, /lang="zh-CN"/);
+  const pages = Array.from(html.matchAll(/data-page="(\w+)"/g), (match) => match[1]);
+  assert.deepEqual(pages, ['home', 'library', 'favorites', 'recent', 'queue']);
+  assert.doesNotMatch(html, /<select\b/);
+  for (const id of ['expand', 'refresh', 'backup', 'current', 'toggle', 'next', 'prev', 'mode', 'search', 'progress', 'volume']) {
+    assert.match(html, new RegExp('id="' + id + '"[^>]+(?:title|aria-label)="[^"]+"'));
   }
-  for (const phrase of ['正在播放', '已暂停', '搜索失败', '已加入播放队列', '后台播放']) {
-    assert.match(popup, new RegExp(phrase));
+  assert.ok(existsSync(join(rootPath, 'assets/playlist-art.png')));
+  assert.ok(existsSync(join(rootPath, 'src/data/catalog.json')));
+});
+
+test('runtime imports and static assets are present in the installation archive allowlist', () => {
+  const script = readText('scripts/package.ps1');
+  const manifest = JSON.parse(readText('manifest.json'));
+  const files = [...script.matchAll(/^\s*'([^']+\.(?:js|css|html|json|png))'\s*$/gm)].map((match) => match[1]);
+  assert.ok(files.includes(manifest.background.service_worker));
+  assert.ok(files.includes(manifest.action.default_popup));
+  for (const file of files) {
+    assert.doesNotMatch(file, /(?:server|test|artifacts|^\.|\.\.)/);
+    assert.ok(existsSync(join(rootPath, file)), file);
+    if (!file.endsWith('.js')) continue;
+    for (const [, path] of readText(file).matchAll(/from '(\.[^']+)'/g)) {
+      const imported = new URL(path, new URL(file, root)).href.slice(root.href.length);
+      assert.ok(files.includes(imported), imported);
+    }
   }
-  assert.doesNotMatch(html, />Queue<|>Search<|>Likes<|>Recent</);
 });
 
-test('Chinese tabs and playback controls stay on one line', () => {
-  const css = readText('src/popup.css');
-
-  assert.match(css, /\.controls \{[\s\S]*?flex-wrap: nowrap/);
-  assert.match(css, /\.now-playing \.controls \.icon-button \{[\s\S]*?width: 26px/);
-  assert.match(css, /\.tab \{[\s\S]*?white-space: nowrap/);
-});
-
-test('playback controls sit inside the now-playing card beside the cover', () => {
-  const html = readText('popup.html');
-  const css = readText('src/popup.css');
-
-  assert.match(html, /<section class="now-playing"[\s\S]*?<div class="track-copy">[\s\S]*?<section class="controls"[\s\S]*?<\/section>\s*<\/div>\s*<\/section>/);
-  assert.match(css, /\.now-playing \.controls \{[\s\S]*?flex-wrap: nowrap/);
-  assert.match(css, /\.now-playing \.controls \.icon-button \{[\s\S]*?width: 26px/);
-  assert.match(css, /\.now-playing \.controls \.play-button \{[\s\S]*?width: 38px/);
-});
-
-test('queue cards stay compact by moving secondary actions into a menu', () => {
+test('a seek commits once after local preview', () => {
   const popup = readText('src/popup.js');
-  const css = readText('src/popup.css');
-
-  assert.match(popup, /function createTrackMenu/);
-  assert.match(popup, /打开源视频[\s\S]*?上移[\s\S]*?下移[\s\S]*?移除/);
-  assert.match(css, /\.track-menu-panel/);
-  assert.doesNotMatch(css, /\.track-card\.is-queue \.track-actions \{[\s\S]*?grid-column/);
-});
-
-test('popup provides local playlist management and an add-to-playlist dialog', () => {
-  const html = readText('popup.html');
-  const popup = readText('src/popup.js');
-
-  assert.match(html, /data-tab="playlists"/);
-  assert.match(html, /id="playlistsPanel"/);
-  assert.match(html, /id="playlistCreateForm"/);
-  assert.match(html, /id="playlistDialog"/);
-  assert.match(popup, /addTrackToPlaylist/);
-  assert.match(popup, /getPlaylistTracks/);
-  assert.match(popup, /openPlaylistDialog/);
-});
-
-test('volume is compact and repeat modes share one cycling button', () => {
-  const html = readText('popup.html');
-  const popup = readText('src/popup.js');
-  const css = readText('src/popup.css');
-
-  assert.match(html, /id="volumeButton"/);
-  assert.match(html, /id="volumePopover"[\s\S]*?id="volumeSlider"/);
-  assert.doesNotMatch(html, /class="volume"|id="repeatOneButton"|id="shuffleButton"/);
-  assert.match(popup, /repeat\.addEventListener\('click', cycleRepeatMode\)/);
-  assert.match(popup, /volumeButton\.addEventListener\('click', toggleVolumePopover\)/);
-  assert.match(popup, /顺序播放[\s\S]*?队列循环[\s\S]*?单曲循环[\s\S]*?随机播放/);
-  assert.match(popup, /setPlayMode\(nextState, nextMode\)/);
-  assert.doesNotMatch(popup, /shuffle\.addEventListener/);
-  assert.match(css, /\.volume-popover\[hidden\]/);
-  assert.match(css, /font-family: "Segoe UI Symbol"/);
-});
-
-test('popup uses the redesigned light visual theme', () => {
-  const css = readText('src/popup.css');
-
-  assert.match(css, /color-scheme: light/);
-  assert.match(css, /--surface: #ffffff/);
-  assert.match(css, /--pink: #fb5f8f/);
-  assert.match(css, /--cyan: #149dc3/);
-  assert.match(css, /\.now-playing \{[\s\S]*?background: var\(--surface\)/);
-  assert.doesNotMatch(css, /linear-gradient/);
-});
-
-test('progress scrubbing previews locally and seeks once when committed', () => {
-  const popup = readText('src/popup.js');
-
-  assert.match(popup, /progressBar\.addEventListener\('input', handleProgressPreview\)/);
-  assert.match(popup, /progressBar\.addEventListener\('change', handleProgressCommit\)/);
-  assert.match(popup, /isProgressScrubbing = true/);
-  assert.match(popup, /progressCommitTimerId = setTimeout/);
-  assert.match(popup, /commitProgressSeek\(targetTime\)/);
-  assert.match(popup, /if \(isProgressScrubbing\) return/);
-  assert.match(popup, /action: 'seek', currentTime: targetTime/);
+  const preview = popup.slice(popup.indexOf('progress.oninput'), popup.indexOf('progress.onchange'));
+  assert.match(preview, /#elapsed/);
+  assert.doesNotMatch(preview, /SEEK_PLAYBACK/);
+  assert.equal(popup.match(/SEEK_PLAYBACK/g)?.length, 1);
 });
 
 test('package checks the background audio files and no removed page bridge', () => {

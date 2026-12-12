@@ -3,3 +3,5 @@ artifacts/
 _metadata/
 .agents/
 *.log
+server/.dev.vars
+server/.wrangler/

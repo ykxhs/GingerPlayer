@@ -1,966 +1,601 @@
-import {
-  addToQueue,
-  addTrackToPlaylist,
-  clearFavoriteTracks,
-  clearQueue,
-  clearRecentTracks,
-  createInitialState,
-  createPlaylist,
-  getFavoriteTracks,
-  getPlaylistTracks,
-  getRecentTracks,
-  getSelectedTrack,
-  hydrateState,
-  markRecentlyPlayed,
-  moveQueueItem,
-  nextTrack,
-  previousTrack,
-  removeFromQueue,
-  removePlaylist,
-  removeTrackFromPlaylist,
-  renamePlaylist,
-  selectPlaylist,
-  selectTrack,
-  setPlayMode,
-  setPlaying,
-  setSearchResults,
-  shuffleQueue,
-  setVolume,
-  toggleFavorite
-} from './core/player-state.js';
-import { loadState, saveState, subscribeState } from './core/storage.js';
+import { icon } from './icons.js';
+import { buildCatalog, cacheKey, refreshCatalog, searchCatalog } from './core/catalog.js';
+import { createInitialState, exportLibrary, getFavoriteTracks, getPlaylistTracks, getRecentTracks,
+  getSelectedTrack, hydrateState } from './core/player-state.js';
+import { createTrackFromInput } from './core/bilibili-search.js';
+import { loadState, subscribeState } from './core/storage.js';
 
-const DEFAULT_COVER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 160'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' x2='1' y1='0' y2='1'%3E%3Cstop stop-color='%23fb7299'/%3E%3Cstop offset='0.55' stop-color='%2300aeec'/%3E%3Cstop offset='1' stop-color='%23f6d365'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='160' height='160' rx='14' fill='url(%23g)'/%3E%3C/svg%3E";
-const PLAY_MODES = {
-  sequence: { label: '顺序播放', icon: '\u2192' },
-  queue: { label: '队列循环', icon: '\u21bb' },
-  one: { label: '单曲循环', icon: '\u21bb\u00b9' },
-  shuffle: { label: '随机播放', icon: '\u21c4' }
-};
-const PLAY_MODE_ORDER = Object.keys(PLAY_MODES);
-
+const $ = (selector) => document.querySelector(selector);
+const main = $('#main');
+const content = $('#content');
+const search = $('#search');
+const dialog = $('#dialog');
+const full = new URLSearchParams(location.search).has('full');
+document.body.classList.toggle('full', full);
+const inExtension = Boolean(globalThis.chrome?.runtime?.id);
+const modes = { sequence: '顺序播放', queue: '列表循环', one: '单曲循环', shuffle: '随机播放' };
+const artIds = ['1', '2', '3', '4', 'youth-pop', 'j-pop-k-pop', 'chinese-ballads', 'cinema'];
+const pages = { home: '精选歌单', library: '精选曲库', favorites: '我的收藏', recent: '最近播放', queue: '播放队列' };
+const escape = (text) => String(text ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+const time = (seconds) => [Math.floor(seconds / 60), Math.floor(seconds % 60)].map((n) => String(n).padStart(2, '0')).join(':');
+let page = 'home';
+let opened = null;
 let state = createInitialState();
-let activeTab = 'queue';
-let isSearching = false;
-let isPlaybackPending = false;
-let playbackStatus = null;
-let progressTimerId = null;
-let isProgressScrubbing = false;
-let progressCommitTimerId = null;
-let progressSeekRequestId = 0;
-let pendingPlaylistTrack = null;
-let playlistEditingId = null;
+let seed, catalog, status, current, remote, focusedTrack, noticeTimer;
+let visibleTracks = [];
+let localCount = 0;
+let seeking = false;
+let busy = false;
+let lastVolume = 0.8;
 
-const elements = {
-  form: document.querySelector('#searchForm'),
-  input: document.querySelector('#searchInput'),
-  nowPlaying: document.querySelector('.now-playing'),
-  cover: document.querySelector('#cover'),
-  status: document.querySelector('#status'),
-  title: document.querySelector('#title'),
-  artist: document.querySelector('#artist'),
-  message: document.querySelector('#message'),
-  progressBar: document.querySelector('#progressBar'),
-  progressElapsed: document.querySelector('#progressElapsed'),
-  progressDuration: document.querySelector('#progressDuration'),
-  searchButton: document.querySelector('#searchButton'),
-  play: document.querySelector('#playButton'),
-  prev: document.querySelector('#prevButton'),
-  next: document.querySelector('#nextButton'),
-  favorite: document.querySelector('#favoriteButton'),
-  openTrack: document.querySelector('#openTrackButton'),
-  repeat: document.querySelector('#repeatButton'),
-  clearQueue: document.querySelector('#clearQueueButton'),
-  clearSearch: document.querySelector('#clearSearchButton'),
-  addAllSearch: document.querySelector('#addAllSearchButton'),
-  clearFavorites: document.querySelector('#clearFavoritesButton'),
-  clearRecent: document.querySelector('#clearRecentButton'),
-  playlistCreateForm: document.querySelector('#playlistCreateForm'),
-  playlistName: document.querySelector('#playlistNameInput'),
-  playlistSave: document.querySelector('#playlistSaveButton'),
-  playlistCancelEdit: document.querySelector('#playlistCancelEditButton'),
-  playlistSelect: document.querySelector('#playlistSelect'),
-  playPlaylist: document.querySelector('#playPlaylistButton'),
-  renamePlaylist: document.querySelector('#renamePlaylistButton'),
-  deletePlaylist: document.querySelector('#deletePlaylistButton'),
-  playlistDialog: document.querySelector('#playlistDialog'),
-  playlistTrackTitle: document.querySelector('#playlistTrackTitle'),
-  playlistTarget: document.querySelector('#playlistTargetSelect'),
-  playlistNewName: document.querySelector('#playlistNewName'),
-  confirmPlaylistAdd: document.querySelector('#confirmPlaylistAddButton'),
-  volumeButton: document.querySelector('#volumeButton'),
-  volumePopover: document.querySelector('#volumePopover'),
-  volume: document.querySelector('#volumeSlider'),
-  volumeValue: document.querySelector('#volumeValue'),
-  openBilibili: document.querySelector('#openBilibili'),
-  addCurrentTab: document.querySelector('#addCurrentTabButton'),
-  tabs: [...document.querySelectorAll('.tab')],
-  counts: {
-    queue: document.querySelector('#queueCount'),
-    search: document.querySelector('#searchCount'),
-    favorites: document.querySelector('#favoritesCount'),
-    recent: document.querySelector('#recentCount'),
-    playlists: document.querySelector('#playlistsCount')
-  },
-  panels: {
-    queue: document.querySelector('#queuePanel'),
-    search: document.querySelector('#searchPanel'),
-    favorites: document.querySelector('#favoritesPanel'),
-    recent: document.querySelector('#recentPanel'),
-    playlists: document.querySelector('#playlistsPanel')
-  },
-  lists: {
-    queue: document.querySelector('#queueList'),
-    search: document.querySelector('#searchList'),
-    favorites: document.querySelector('#favoritesList'),
-    recent: document.querySelector('#recentList'),
-    playlists: document.querySelector('#playlistList')
-  }
-};
-
-init();
-
-async function init() {
-  state = hydrateState(await loadState(createInitialState()));
-  bindEvents();
-  subscribeState((nextState) => {
-    state = hydrateState(nextState);
-    render();
-  }, createInitialState());
-  render();
+function notify(text, delay = 2800) {
+  const notice = $('#notice');
+  notice.textContent = text;
+  notice.hidden = !text;
+  clearTimeout(noticeTimer);
+  if (text && delay) noticeTimer = setTimeout(() => notice.hidden = true, delay);
 }
 
-function bindEvents() {
-  elements.form.addEventListener('submit', handleSearch);
-  elements.play.addEventListener('click', togglePlayback);
-  elements.prev.addEventListener('click', () => moveAndPlay(previousTrack));
-  elements.next.addEventListener('click', () => moveAndPlay(nextTrack));
-  elements.favorite.addEventListener('click', toggleSelectedFavorite);
-  elements.openTrack.addEventListener('click', openSelectedTrack);
-  elements.repeat.addEventListener('click', cycleRepeatMode);
-  elements.clearQueue.addEventListener('click', clearQueuedTracks);
-  elements.clearSearch.addEventListener('click', clearSearchResults);
-  elements.addAllSearch.addEventListener('click', addAllSearchResults);
-  elements.clearFavorites.addEventListener('click', clearFavorites);
-  elements.clearRecent.addEventListener('click', clearRecentHistory);
-  elements.playlistCreateForm.addEventListener('submit', handlePlaylistForm);
-  elements.playlistCancelEdit.addEventListener('click', cancelPlaylistEdit);
-  elements.playlistSelect.addEventListener('change', handlePlaylistSelection);
-  elements.playPlaylist.addEventListener('click', playSelectedPlaylist);
-  elements.renamePlaylist.addEventListener('click', startPlaylistRename);
-  elements.deletePlaylist.addEventListener('click', deleteSelectedPlaylist);
-  elements.confirmPlaylistAdd.addEventListener('click', confirmPlaylistAdd);
-  elements.playlistDialog.addEventListener('close', resetPlaylistDialog);
-  elements.volumeButton.addEventListener('click', toggleVolumePopover);
-  elements.volume.addEventListener('input', handleVolumeInput);
-  elements.progressBar.addEventListener('input', handleProgressPreview);
-  elements.progressBar.addEventListener('change', handleProgressCommit);
-  elements.openBilibili.addEventListener('click', openBilibiliSearch);
-  elements.addCurrentTab.addEventListener('click', addCurrentBilibiliTab);
-  document.addEventListener('keydown', handleKeyboardShortcuts);
-  document.addEventListener('click', handleDocumentClick);
-
-  elements.tabs.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      activeTab = tab.dataset.tab;
-      render();
-    });
+function run(task) {
+  Promise.resolve().then(task).catch((error) => {
+    if (dialog.open) $('#formError').textContent = error.message;
+    else notify(error.message || '操作失败，请重试', 5000);
   });
 }
 
-async function handleKeyboardShortcuts(event) {
-  if (event.key === 'Escape' && !elements.volumePopover.hidden) {
-    closeVolumePopover();
-    return;
+async function send(type, fields = {}) {
+  if (!inExtension) throw new Error('请在浏览器中安装 GingerPlayer 后使用此功能');
+  const result = await chrome.runtime.sendMessage({ type, ...fields });
+  if (!result?.ok) throw new Error(result?.error || '播放器暂时无响应，请重试');
+  if ('status' in result) {
+    status = result.status;
+    renderTime();
   }
-  if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
-  if (isTypingTarget(event.target)) return;
+  return result;
+}
 
-  switch (event.key) {
-    case ' ':
-      if (elements.play.disabled) return;
-      event.preventDefault();
-      await togglePlayback();
-      break;
-    case 'ArrowLeft':
-      if (elements.prev.disabled) return;
-      event.preventDefault();
-      await moveAndPlay(previousTrack);
-      break;
-    case 'ArrowRight':
-      if (elements.next.disabled) return;
-      event.preventDefault();
-      await moveAndPlay(nextTrack);
-      break;
+const update = (action, ...args) => send('UPDATE_LIBRARY', { action, args });
+const query = () => search.value.trim();
+const online = () => remote?.term === query() ? remote : null;
+function edited(track) {
+  const saved = state.tracksById[track.id];
+  return saved?.metadataEdited ? { ...track, title: saved.title, artist: saved.artist, metadataEdited: true } : track;
+}
+
+function button(action, symbol, label, cls = '', text = '', disabled = false) {
+  return `<button type="button" data-action="${action}" class="${cls}" title="${escape(label)}" aria-label="${escape(label)}"
+    ${disabled ? 'disabled' : ''}>${symbol ? icon(symbol) : ''}${escape(text)}</button>`;
+}
+
+function setIcon(selector, name, label, active = false) {
+  const el = $(selector);
+  el.innerHTML = icon(name);
+  el.title = label;
+  el.setAttribute('aria-label', label);
+  el.classList.toggle('accent', active);
+}
+
+function cover(track) {
+  const src = track?.cover;
+  const img = /^https:\/\/i\d+\.hdslb\.com\//i.test(src)
+    ? `<img src="${escape(src)}" loading="lazy" alt="" referrerpolicy="no-referrer">` : '';
+  return `<span class="cover">${icon('note')}${img}</span>`;
+}
+
+function trackText(track) {
+  return `<span class="track-text"><b>${escape(track.title)}</b><small>${escape(track.artist || '未知歌手')}</small></span>`;
+}
+
+function art(id) {
+  const i = artIds.indexOf(String(id));
+  return i < 0 ? `<span class="art generic">${icon('note')}</span>`
+    : `<span class="art a${i}"></span>`;
+}
+
+function albumCard(list) {
+  const name = escape(list.name);
+  return `<article class="album" data-album="${escape(list.id)}">
+    <button class="open-album" data-action="open" title="${name}">
+      ${art(list.id)}<strong>${name}</strong><small>${list.tracks.length} 首</small>
+    </button>
+    ${button('playAlbum', 'play', '播放 ' + list.name, 'quick-play')}
+  </article>`;
+}
+
+function personalLists() {
+  return `<div class="heading"><h2>我的歌单</h2>${button('create', 'add', '新建歌单', 'subtle', '新建')}</div>
+    <div class="local-lists">${state.playlists.map((list) => {
+      const selected = opened?.local && opened.id === list.id && !query();
+      const thumb = list.id.startsWith('catalog-playlist-') ? art(list.id.slice(17)) : cover(state.tracksById[list.trackIds[0]]);
+      return `<button data-action="openLocal" data-album="${escape(list.id)}" class="local ${selected ? 'active' : ''}">
+        ${thumb}<span>${escape(list.name)}</span><small>${list.trackIds.length}</small></button>`;
+    }).join('')}</div>`;
+}
+
+function selectedList() {
+  if (!opened) return null;
+  if (!opened.local) return catalog.playlists.find((item) => item.id === opened.id);
+  const list = state.playlists.find((item) => item.id === opened.id);
+  return list && { ...list, tracks: getPlaylistTracks(state, list.id) };
+}
+
+function row(track, i) {
+  const active = track.id === state.selectedTrackId;
+  const favorite = state.favoriteIds.includes(track.id);
+  return `<div class="song ${active ? 'selected' : ''}" data-index="${i}">
+    <button data-action="play" class="play-song" title="${escape(track.title + ' · ' + (track.artist || '未知歌手'))}">
+      <span class="index">${active && state.isPlaying ? icon('volume') : String(i + 1).padStart(2, '0')}</span>
+      ${cover(track)}${trackText(track)}
+    </button>
+    <span class="source" title="${escape(track.videoTitle)}">${escape(track.uploader || '哔哩哔哩')}</span>
+    <time>${escape(track.duration || '–:–')}</time>
+    ${button('favorite', favorite ? 'liked' : 'heart', favorite ? '取消收藏' : '收藏', 'favorite' + (favorite ? ' accent' : ''))}
+    ${button('add', 'add', '加入播放队列', 'add')}
+    ${button('more', 'more', '更多操作', 'more')}
+  </div>`;
+}
+
+function rows(tracks) {
+  const start = visibleTracks.length;
+  visibleTracks.push(...tracks);
+  return tracks.map((track, index) => row(track, start + index)).join('');
+}
+
+function empty(text, action = 'toLibrary', label = '去曲库找歌') {
+  return `<div class="empty">${icon('disc')}<p>${escape(text)}</p>${button(action, '', label, 'soft', label)}</div>`;
+}
+
+function heading(title, count, actions = '') {
+  return `<div class="heading"><h1>${escape(title)}</h1><small>${count} 首</small>${actions}</div>`;
+}
+
+function listing(tracks, title, list) {
+  let options = '';
+  if (list) {
+    const saved = state.playlists.some((item) => item.id === 'catalog-playlist-' + list.id);
+    options = opened.local ? button('rename', 'edit', '重命名') + button('delete', 'trash', '删除歌单')
+      : button('saveList', saved ? 'done' : 'add', '保存到我的歌单', 'soft', saved ? '已保存' : '保存歌单', saved);
+  } else if (['queue', 'favorites', 'recent'].includes(page) && tracks.length) {
+    options = button('clear', 'trash', '清空' + title);
   }
+  const actions = tracks.length ? button('playAll', 'play', '播放全部', 'primary', '播放全部') : '';
+  const back = list ? button('back', 'back', '返回歌单', 'subtle', '歌单') : '';
+  const source = page === 'library' ? '<div class="column-labels"><span>歌曲 / 歌手</span><span>来源 UP 主</span><span>时长</span></div>' : '';
+  return back + heading(title, tracks.length, options + actions) +
+    (tracks.length ? source + rows(tracks) : empty(list ? '歌单还是空的，在歌曲的更多操作里添加吧。'
+      : ({ recent: '播放过的歌曲会出现在这里', favorites: '点歌曲旁的爱心，收藏喜欢的歌', queue: '还没有加入队列的歌曲' })[page]));
 }
 
-function isTypingTarget(target) {
-  return Boolean(target?.closest?.('input, textarea, select, button, [contenteditable="true"]'));
-}
-async function handleSearch(event) {
-  event.preventDefault();
-  if (isSearching) return;
-
-  const query = elements.input.value.trim();
-  if (!query) return;
-
-  isSearching = true;
-  updateSearchBusy(true);
-  setMessage('正在搜索...');
-
-  try {
-    const response = await sendMessage({ type: 'SEARCH_BILIBILI', query });
-    if (!response.ok) {
-      setMessage(response.error || '搜索失败');
-      activeTab = 'search';
-      render();
-      return;
-    }
-
-    state = setSearchResults(state, response.tracks);
-    activeTab = 'search';
-    await persist();
-    setMessage(response.tracks.length ? `找到 ${response.tracks.length} 首歌曲` : '没有找到结果');
-  } finally {
-    isSearching = false;
-    updateSearchBusy(false);
-  }
+function searchResults() {
+  const results = searchCatalog(catalog.tracks.map(edited), query());
+  const result = online();
+  const direct = matchingSource(query());
+  if (direct && !results.some((item) => item.id === direct.id)) results.unshift(direct);
+  localCount = results.length;
+  const ids = new Set(results.filter((item) => !item.startTime && !item.endTime).map((item) => item.bvid));
+  const extra = result?.tracks?.filter((track) => !ids.has(track.id)).map(edited) || [];
+  const more = button('web', 'link', '前往 B 站搜索', 'subtle', '站内搜索');
+  const local = heading('曲库匹配', results.length, results.length ? button('playAll', 'play', '播放匹配歌曲', 'primary', '播放全部') : '') + rows(results);
+  if (result?.pending) return local + '<p class="hint">正在搜索哔哩哔哩…</p>';
+  if (result?.error) return local + `<div class="hint">${escape(result.error)} ${more}</div>`;
+  if (!result) return local + (!results.length ? empty('曲库暂未收录，试试在 B 站搜索', 'online', '搜 B 站') : '');
+  if (!extra.length) return local + `<div class="hint">B 站没有更多匹配结果 ${more}</div>`;
+  return local + heading('哔哩哔哩', extra.length, more) + rows(extra);
 }
 
-async function togglePlayback() {
-  if (state.isPlaying) {
-    await runPlaybackRequest(async () => {
-      const response = await sendMessage({ type: 'CONTROL_PLAYBACK', action: 'pause' });
-      if (!response.ok) {
-        setMessage(response.error || '暂停失败');
-        return;
-      }
-
-      updatePlaybackStatus(response);
-      state = setPlaying(state, false);
-      await persist();
-      setMessage('已暂停');
-    });
-    return;
-  }
-
-  if (canResumeSelectedTrack()) {
-    await resumeSelectedTrack();
-    return;
-  }
-
-  await playSelectedTrack();
-}
-
-function canResumeSelectedTrack() {
-  const track = getSelectedTrack(state);
-  return Boolean(track && playbackStatus?.trackId === track.id);
-}
-
-async function resumeSelectedTrack() {
-  const track = getSelectedTrack(state);
-  if (!track) return;
-
-  await runPlaybackRequest(async () => {
-    const response = await sendMessage({ type: 'CONTROL_PLAYBACK', action: 'play' });
-    if (!response.ok) {
-      setMessage(response.error || '继续播放失败');
-      return;
-    }
-
-    updatePlaybackStatus(response);
-    state = setPlaying(markRecentlyPlayed(state, track), true);
-    await persist();
-    setMessage('已继续后台播放');
-  });
-}
-
-async function playSelectedTrack(nextState = state) {
-  const track = getSelectedTrack(nextState);
-  if (!track) {
-    setMessage('请先选择一首歌曲');
-    return;
-  }
-
-  await runPlaybackRequest(async () => {
-    const response = await sendMessage({ type: 'PLAY_TRACK', track, volume: nextState.volume });
-    if (!response.ok) {
-      if (nextState === state || !state.isPlaying) {
-        state = setPlaying(nextState, false);
-        await persist();
-      }
-      setMessage(response.error || '播放失败');
-      return;
-    }
-
-    if (!updatePlaybackStatus(response, nextState)) {
-      state = setPlaying(nextState, false);
-      await persist();
-      setMessage('后台播放状态与所选歌曲不一致');
-      return;
-    }
-
-    state = setPlaying(markRecentlyPlayed(nextState, track), true);
-    await persist();
-    setMessage('已开始后台播放');
-  });
-}
-
-async function runPlaybackRequest(callback) {
-  if (isPlaybackPending) return false;
-
-  isPlaybackPending = true;
-  updatePlaybackBusy(true);
-  try {
-    await callback();
-    return true;
-  } finally {
-    isPlaybackPending = false;
-    updatePlaybackBusy(false);
-  }
-}
-
-async function moveAndPlay(move) {
-  await playSelectedTrack(move(state));
-}
-
-function openSelectedTrack() {
-  openTrackSource(getSelectedTrack(state));
-}
-
-async function cycleRepeatMode() {
-  const currentIndex = Math.max(0, PLAY_MODE_ORDER.indexOf(state.playMode));
-  const nextMode = PLAY_MODE_ORDER[(currentIndex + 1) % PLAY_MODE_ORDER.length];
-  const nextState = nextMode === 'shuffle' ? shuffleQueue(state) : state;
-  state = setPlayMode(nextState, nextMode);
-  await persist();
-  setMessage(`播放模式：${PLAY_MODES[nextMode].label}`);
-}
-
-function toggleVolumePopover() {
-  const shouldOpen = elements.volumePopover.hidden;
-  elements.volumePopover.hidden = !shouldOpen;
-  elements.volumeButton.setAttribute('aria-expanded', String(shouldOpen));
-  if (shouldOpen) elements.volume.focus();
-}
-
-function closeVolumePopover() {
-  elements.volumePopover.hidden = true;
-  elements.volumeButton.setAttribute('aria-expanded', 'false');
-}
-
-function handleDocumentClick(event) {
-  if (!event.target.closest('.volume-control')) closeVolumePopover();
-}
-
-async function toggleSelectedFavorite() {
-  const track = getSelectedTrack(state);
-  if (!track) return;
-  state = toggleFavorite(state, track.id);
-  await persist();
-}
-
-async function handleVolumeInput(event) {
-  const nextState = setVolume(state, Number(event.target.value) / 100);
-  let response = null;
-  if (state.isPlaying) {
-    response = await sendMessage({ type: 'CONTROL_PLAYBACK', action: 'volume', volume: nextState.volume });
-    if (!response.ok) {
-      render();
-      setMessage(response.error || '音量调整失败');
-      return;
-    }
-  }
-
-  updatePlaybackStatus(response);
-  state = nextState;
-  await persist();
-}
-
-function handleProgressPreview(event) {
-  const targetTime = progressTimeFromValue(event.target.value);
-  if (targetTime === null) return;
-  isProgressScrubbing = true;
-  elements.progressElapsed.textContent = formatTime(targetTime);
-  clearTimeout(progressCommitTimerId);
-  progressCommitTimerId = setTimeout(() => {
-    progressCommitTimerId = null;
-    void commitProgressSeek(targetTime);
-  }, 180);
-}
-
-async function handleProgressCommit(event) {
-  clearTimeout(progressCommitTimerId);
-  progressCommitTimerId = null;
-  const targetTime = progressTimeFromValue(event.target.value);
-  if (targetTime === null) {
-    isProgressScrubbing = false;
-    renderNowPlaying();
-    return;
-  }
-
-  await commitProgressSeek(targetTime);
-}
-
-async function commitProgressSeek(targetTime) {
-  const requestId = ++progressSeekRequestId;
-  isProgressScrubbing = true;
-  const response = await sendMessage({ type: 'CONTROL_PLAYBACK', action: 'seek', currentTime: targetTime });
-  if (requestId !== progressSeekRequestId) return;
-  isProgressScrubbing = false;
-  if (!response.ok) {
-    renderNowPlaying();
-    setMessage(response.error || '进度跳转失败');
-    return;
-  }
-
-  updatePlaybackStatus(response);
-  renderNowPlaying();
-  setMessage(`已跳转到 ${formatTime(response.status?.currentTime)}`);
-}
-
-function progressTimeFromValue(value) {
-  const duration = playbackStatus?.duration;
-  if (!Number.isFinite(duration) || duration <= 0) return null;
-  return (Math.min(100, Math.max(0, Number(value) || 0)) / 100) * duration;
-}
-async function addCurrentBilibiliTab() {
-  const response = await sendMessage({ type: 'GET_CURRENT_TAB_TRACK' });
-  if (!response.ok) {
-    setMessage(response.error || '请先打开一个哔哩哔哩视频页面');
-    return;
-  }
-  state = addToQueue(state, response.track);
-  activeTab = 'queue';
-  await persist();
-  setMessage('当前视频已加入播放队列');
-}
-
-async function chooseTrack(track, shouldPlay = false) {
-  const nextState = selectTrack(addToQueue(state, track), track.id);
-  if (shouldPlay) {
-    await playSelectedTrack(nextState);
-    return;
-  }
-
-  state = nextState;
-  await persist();
-}
-
-async function clearFavorites() {
-  if (!state.favoriteIds.length) return;
-  state = clearFavoriteTracks(state);
-  await persist();
-  setMessage('收藏已清空');
-}
-
-async function clearRecentHistory() {
-  if (!state.recentTrackIds.length) return;
-  state = clearRecentTracks(state);
-  await persist();
-  setMessage('最近播放已清空');
-}
-
-async function handlePlaylistForm(event) {
-  event.preventDefault();
-  const name = elements.playlistName.value.trim();
-  if (!name) return;
-
-  if (playlistEditingId) {
-    state = renamePlaylist(state, playlistEditingId, name);
-    setMessage('歌单已重命名');
-  } else {
-    state = createPlaylist(state, name, createPlaylistId());
-    setMessage('歌单已创建');
-  }
-  cancelPlaylistEdit();
-  await persist();
-}
-
-function cancelPlaylistEdit() {
-  playlistEditingId = null;
-  elements.playlistCreateForm.reset();
-  elements.playlistName.placeholder = '新建歌单名称';
-  elements.playlistSave.textContent = '+';
-  elements.playlistSave.title = '新建歌单';
-  elements.playlistSave.setAttribute('aria-label', '新建歌单');
-  elements.playlistCancelEdit.hidden = true;
-}
-
-async function handlePlaylistSelection(event) {
-  state = selectPlaylist(state, event.target.value);
-  await persist();
-}
-
-async function playSelectedPlaylist() {
-  const tracks = getPlaylistTracks(state);
-  if (!tracks.length) return;
-  const nextState = tracks.reduce((current, track) => addToQueue(current, track), state);
-  await playSelectedTrack(selectTrack(nextState, tracks[0].id));
-}
-
-function startPlaylistRename() {
-  const playlist = state.playlists.find((item) => item.id === state.selectedPlaylistId);
-  if (!playlist) return;
-  playlistEditingId = playlist.id;
-  elements.playlistName.value = playlist.name;
-  elements.playlistName.placeholder = '输入新名称';
-  elements.playlistSave.textContent = '\u2713';
-  elements.playlistSave.title = '保存名称';
-  elements.playlistSave.setAttribute('aria-label', '保存名称');
-  elements.playlistCancelEdit.hidden = false;
-  elements.playlistName.focus();
-  elements.playlistName.select();
-}
-
-async function deleteSelectedPlaylist() {
-  const playlist = state.playlists.find((item) => item.id === state.selectedPlaylistId);
-  if (!playlist || !globalThis.confirm(`删除歌单“${playlist.name}”？`)) return;
-  state = removePlaylist(state, playlist.id);
-  cancelPlaylistEdit();
-  await persist();
-  setMessage('歌单已删除');
-}
-
-function openPlaylistDialog(track) {
-  pendingPlaylistTrack = track;
-  elements.playlistTrackTitle.textContent = track.title;
-  elements.playlistNewName.value = '';
-  fillPlaylistOptions(elements.playlistTarget);
-  if (state.selectedPlaylistId) elements.playlistTarget.value = state.selectedPlaylistId;
-  elements.playlistDialog.showModal();
-}
-
-async function confirmPlaylistAdd() {
-  if (!pendingPlaylistTrack) return;
-  const newName = elements.playlistNewName.value.trim();
-  if (newName) state = createPlaylist(state, newName, createPlaylistId());
-  const playlistId = newName ? state.selectedPlaylistId : elements.playlistTarget.value;
-  if (!playlistId) {
-    setMessage('请先选择或新建歌单');
-    return;
-  }
-  state = addTrackToPlaylist(state, playlistId, pendingPlaylistTrack);
-  activeTab = 'playlists';
-  elements.playlistDialog.close();
-  await persist();
-  setMessage('已加入歌单');
-}
-
-function resetPlaylistDialog() {
-  pendingPlaylistTrack = null;
-  elements.playlistNewName.value = '';
-}
-
-function createPlaylistId() {
-  return `playlist-${globalThis.crypto?.randomUUID?.() || Date.now()}`;
-}
-
-async function removeFromSelectedPlaylist(trackId) {
-  state = removeTrackFromPlaylist(state, state.selectedPlaylistId, trackId);
-  await persist();
-  setMessage('已从歌单移除');
-}
-
-async function addAllSearchResults() {
-  if (!state.searchResults.length) return;
-  const initialQueueLength = state.queue.length;
-  state = state.searchResults.reduce((nextState, track) => addToQueue(nextState, track), state);
-  const addedCount = state.queue.length - initialQueueLength;
-  activeTab = 'queue';
-  await persist();
-  setMessage(`已将 ${addedCount} 首歌曲加入播放队列`);
-}
-
-async function clearSearchResults() {
-  if (!state.searchResults.length) return;
-  state = setSearchResults(state, []);
-  await persist();
-  setMessage('搜索结果已清空');
-}
-
-async function clearQueuedTracks() {
-  if (!state.queue.length) return;
-  if (state.isPlaying) {
-    const response = await sendMessage({ type: 'CONTROL_PLAYBACK', action: 'pause' });
-    if (!response.ok) {
-      setMessage(response.error || '清空播放队列失败');
-      return;
-    }
-  }
-
-  state = clearQueue(state);
-  await persist();
-  setMessage('播放队列已清空');
-}
-async function moveQueuedTrack(trackId, direction) {
-  state = moveQueueItem(state, trackId, direction);
-  await persist();
-}
-async function removeQueuedTrack(trackId) {
-  const wasSelected = state.selectedTrackId === trackId;
-  const wasPlaying = state.isPlaying;
-  const nextState = removeFromQueue(state, trackId);
-
-  if (wasSelected && wasPlaying) {
-    const nextTrack = getSelectedTrack(nextState);
-    if (nextTrack) {
-      const response = await sendMessage({ type: 'PLAY_TRACK', track: nextTrack, volume: state.volume });
-      if (!response.ok) {
-        setMessage(response.error || '移除失败');
-        return;
-      }
-
-      state = setPlaying(markRecentlyPlayed(nextState, nextTrack), true);
-      await persist();
-      setMessage('正在后台播放下一首');
-      return;
-    }
-
-    const response = await sendMessage({ type: 'CONTROL_PLAYBACK', action: 'pause' });
-    if (!response.ok) {
-      setMessage(response.error || '移除失败');
-      return;
-    }
-  }
-
-  state = nextState;
-  await persist();
-  setMessage('已从播放队列移除');
-}
-
-async function queueTrack(track) {
-  state = addToQueue(state, track);
-  activeTab = 'queue';
-  await persist();
-  setMessage('已加入播放队列');
-}
-
-function openTrackSource(track) {
-  if (!track?.url) return;
-  globalThis.chrome?.tabs?.create({ url: track.url });
-}
-
-function openBilibiliSearch() {
-  const query = elements.input.value.trim();
-  const url = query
-    ? `https://search.bilibili.com/all?keyword=${encodeURIComponent(query)}`
-    : 'https://www.bilibili.com';
-  globalThis.chrome?.tabs?.create({ url });
-}
-
-async function persist() {
-  await saveState(state);
-  render();
+function matchingSource(term) {
+  let direct;
+  try { direct = createTrackFromInput(term); } catch { return null; }
+  const item = direct && catalog.tracks.find((track) => track.bvid === direct.id && !track.startTime && !track.endTime);
+  return item ? edited(item) : null;
 }
 
 function render() {
-  renderNowPlaying();
-  renderTabs();
-  renderTabCounts();
-  renderListControls();
-  renderList('queue', state.queue, '播放队列为空');
-  renderList('search', state.searchResults, '可用关键词、BV/av号或链接搜索');
-  renderList('favorites', getFavoriteTracks(state), '还没有收藏歌曲');
-  renderList('recent', getRecentTracks(state), '还没有最近播放');
-  renderList('playlists', getPlaylistTracks(state), '当前歌单还没有歌曲');
-  renderPlaylistControls();
-}
-
-function renderNowPlaying() {
-  const track = getSelectedTrack(state);
-  const hasTrack = Boolean(track);
-  const isActuallyPlaying = state.isPlaying && hasTrack;
-  const queuePosition = formatQueuePosition(state, track);
-  elements.nowPlaying.classList.toggle('is-playing', isActuallyPlaying);
-  setImageSource(elements.cover, track?.cover);
-  elements.title.textContent = track?.title || '选择一段哔哩哔哩视频作为音乐';
-  elements.artist.textContent = track?.artist || '搜索并加入播放队列即可开始';
-  elements.status.textContent = isActuallyPlaying ? `正在播放 ${queuePosition}` : hasTrack ? `已暂停 ${queuePosition}` : '就绪';
-  elements.play.textContent = isActuallyPlaying ? '\u23f8' : '\u25b6';
-  elements.play.setAttribute('aria-label', isActuallyPlaying ? '暂停' : '播放');
-  elements.play.title = isActuallyPlaying ? '暂停' : '播放';
-  elements.play.disabled = !hasTrack || isPlaybackPending;
-  elements.favorite.textContent = track && state.favoriteIds.includes(track.id) ? '\u2665' : '\u2661';
-  elements.favorite.disabled = !hasTrack;
-  elements.openTrack.disabled = !hasTrack;
-  const repeatMode = PLAY_MODES[state.playMode] ? state.playMode : 'sequence';
-  const repeatPresentation = PLAY_MODES[repeatMode];
-  elements.repeat.textContent = repeatPresentation.icon;
-  elements.repeat.classList.toggle('is-active', repeatMode !== 'sequence');
-  elements.repeat.setAttribute('aria-pressed', String(repeatMode !== 'sequence'));
-  elements.repeat.setAttribute('aria-label', `播放模式：${repeatPresentation.label}`);
-  elements.repeat.title = `播放模式：${repeatPresentation.label}`;
-  elements.repeat.disabled = !hasTrack;
-  elements.prev.disabled = state.queue.length < 2 || isPlaybackPending;
-  elements.next.disabled = state.queue.length < 2 || isPlaybackPending;
-  elements.clearQueue.disabled = state.queue.length === 0;
-  elements.volume.value = Math.round((state.volume ?? 0.8) * 100);
-  elements.volumeValue.textContent = `${elements.volume.value}%`;
-  elements.volumeButton.textContent = state.volume === 0 ? '\ud83d\udd07\ufe0e' : state.volume <= 0.5 ? '\ud83d\udd09\ufe0e' : '\ud83d\udd0a\ufe0e';
-  elements.volumeButton.title = `音量：${elements.volume.value}%`;
-  elements.volumeButton.setAttribute('aria-label', elements.volumeButton.title);
-  renderProgress(hasTrack);
-  syncProgressPolling(isActuallyPlaying);
-}
-
-function formatQueuePosition(currentState, track) {
-  if (!track) return '';
-  const index = currentState.queue.findIndex((item) => item.id === track.id);
-  return index === -1 ? '' : `第 ${index + 1} / ${currentState.queue.length} 首`;
-}
-
-function renderProgress(hasTrack) {
-  const status = hasTrack && isSelectedPlaybackStatus(playbackStatus) ? playbackStatus : null;
-  const currentTime = status?.currentTime;
-  const duration = status?.duration;
-  const hasDuration = Number.isFinite(duration) && duration > 0;
-  elements.progressBar.disabled = !hasTrack || !hasDuration;
-  elements.progressDuration.textContent = hasDuration ? formatTime(duration) : '0:00';
-  if (isProgressScrubbing) return;
-  const percent = hasDuration && Number.isFinite(currentTime) ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
-  elements.progressBar.value = String(percent);
-  elements.progressElapsed.textContent = formatTime(currentTime);
-}
-
-function syncProgressPolling(shouldPoll) {
-  if (shouldPoll && !progressTimerId) {
-    progressTimerId = setInterval(refreshPlaybackStatus, 1000);
-    return;
+  if (!catalog) return;
+  visibleTracks = [];
+  const list = selectedList();
+  if (!list) opened = null;
+  for (const tab of document.querySelectorAll('#nav button')) {
+    tab.setAttribute('aria-current', !query() && tab.dataset.page === page ? 'page' : 'false');
   }
-  if (!shouldPoll && progressTimerId) {
-    clearInterval(progressTimerId);
-    progressTimerId = null;
-  }
-}
-
-async function refreshPlaybackStatus() {
-  const response = await sendMessage({ type: 'GET_PLAYBACK_STATUS' });
-  if (!response.ok) {
-    state = setPlaying(state, false);
-    await persist();
-    setMessage(response.error || '后台播放器不可用');
-    return;
-  }
-  if (!updatePlaybackStatus(response)) {
-    state = setPlaying(state, false);
-    await persist();
-    setMessage('后台播放器已切换到其他歌曲');
-    return;
-  }
-  renderNowPlaying();
-}
-function updatePlaybackStatus(response, currentState = state) {
-  if (!response?.status) return false;
-  if (!isSelectedPlaybackStatus(response.status, currentState)) {
-    playbackStatus = null;
-    return false;
-  }
-  playbackStatus = response.status;
-  return true;
-}
-
-function isSelectedPlaybackStatus(status, currentState = state) {
-  const track = getSelectedTrack(currentState);
-  return Boolean(status && track && status.trackId === track.id);
-}
-
-function formatTime(seconds) {
-  const total = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
-  const minutes = Math.floor(total / 60);
-  const rest = String(total % 60).padStart(2, '0');
-  return `${minutes}:${rest}`;
-}
-
-function formatSegmentLabel(track) {
-  const startTime = Number(track?.startTime);
-  const endTime = Number(track?.endTime);
-  if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime) return '';
-  return `片段 ${formatTime(startTime)}-${formatTime(endTime)}`;
-}
-function renderTabs() {
-  elements.tabs.forEach((tab) => {
-    const isActive = tab.dataset.tab === activeTab;
-    tab.classList.toggle('is-active', isActive);
-    tab.setAttribute('aria-selected', String(isActive));
-  });
-  Object.entries(elements.panels).forEach(([name, panel]) => {
-    panel.classList.toggle('is-active', name === activeTab);
-    panel.hidden = name !== activeTab;
-  });
-}
-
-function renderTabCounts() {
-  elements.counts.queue.textContent = state.queue.length;
-  elements.counts.search.textContent = state.searchResults.length;
-  elements.counts.favorites.textContent = getFavoriteTracks(state).length;
-  elements.counts.recent.textContent = getRecentTracks(state).length;
-  elements.counts.playlists.textContent = state.playlists.length;
-}
-
-function renderPlaylistControls() {
-  fillPlaylistOptions(elements.playlistSelect);
-  if (state.selectedPlaylistId) elements.playlistSelect.value = state.selectedPlaylistId;
-  const hasPlaylist = state.playlists.length > 0;
-  const hasTracks = getPlaylistTracks(state).length > 0;
-  elements.playlistSelect.disabled = !hasPlaylist;
-  elements.playPlaylist.disabled = !hasTracks;
-  elements.renamePlaylist.disabled = !hasPlaylist;
-  elements.deletePlaylist.disabled = !hasPlaylist;
-}
-
-function fillPlaylistOptions(select) {
-  select.textContent = '';
-  if (!state.playlists.length) {
-    select.append(new Option('还没有歌单', ''));
-    return;
-  }
-  state.playlists.forEach((playlist) => select.append(new Option(`${playlist.name} (${playlist.trackIds.length})`, playlist.id)));
-}
-
-function renderListControls() {
-  elements.clearSearch.disabled = state.searchResults.length === 0;
-  elements.addAllSearch.disabled = state.searchResults.length === 0;
-  elements.clearFavorites.disabled = state.favoriteIds.length === 0;
-  elements.clearRecent.disabled = state.recentTrackIds.length === 0;
-}
-
-function renderList(name, tracks, emptyText) {
-  const list = elements.lists[name];
-  list.textContent = '';
-
-  if (!tracks.length) {
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    empty.textContent = emptyText;
-    list.append(empty);
-    return;
-  }
-
-  tracks.forEach((track, index) => list.append(createTrackCard(track, name, index, tracks)));
-}
-
-function createTrackCard(track, source, index, tracks) {
-  const card = document.createElement('article');
-  card.className = `track-card${source === 'queue' ? ' is-queue' : ''}${track.id === state.selectedTrackId ? ' is-selected' : ''}`;
-
-  const image = document.createElement('img');
-  image.alt = '';
-  setImageSource(image, track.cover);
-
-  const meta = document.createElement('button');
-  meta.className = 'track-meta';
-  meta.type = 'button';
-  meta.addEventListener('click', () => chooseTrack(track, true));
-  meta.innerHTML = `<strong></strong><span></span>`;
-  meta.querySelector('strong').textContent = track.title;
-  meta.querySelector('span').textContent = [track.artist, track.duration, formatSegmentLabel(track)].filter(Boolean).join(' - ');
-
-  const actions = document.createElement('div');
-  actions.className = 'track-actions';
-  const queued = state.queue.some((item) => item.id === track.id);
-  const favoriteButton = actionButton(state.favoriteIds.includes(track.id) ? '\u2665' : '\u2661', '收藏', async () => {
-    state = toggleFavorite(state, track.id);
-    await persist();
-  });
-
-  if (source === 'queue') {
-    actions.append(
-      actionButton('\u25b6', '播放', () => chooseTrack(track, true)),
-      favoriteButton,
-      createTrackMenu([
-        { label: '加入歌单', onClick: () => openPlaylistDialog(track) },
-        { label: '打开源视频', onClick: () => openTrackSource(track) },
-        { label: '上移', disabled: index === 0, onClick: () => moveQueuedTrack(track.id, -1) },
-        { label: '下移', disabled: index === tracks.length - 1, onClick: () => moveQueuedTrack(track.id, 1) },
-        { label: '移除', danger: true, onClick: () => removeQueuedTrack(track.id) }
-      ])
-    );
-  } else if (source === 'playlists') {
-    actions.append(
-      actionButton('\u25b6', '播放', () => chooseTrack(track, true)),
-      favoriteButton,
-      createTrackMenu([
-        { label: '打开源视频', onClick: () => openTrackSource(track) },
-        { label: '移出歌单', danger: true, onClick: () => removeFromSelectedPlaylist(track.id) }
-      ])
-    );
+  $('#count').textContent = state.queue.length || '';
+  $('#online').hidden = !query();
+  $('#online').disabled = Boolean(online()?.pending);
+  if (full) $('#personal').innerHTML = personalLists();
+  if (query()) content.innerHTML = searchResults();
+  else if (list) content.innerHTML = listing(list.tracks.map(edited), list.name, list);
+  else if (page === 'home') {
+    const albums = `<section class="albums"><div class="heading"><h1>精选歌单</h1><small>${catalog.playlists.length} 张</small>
+      ${button('toLibrary', '', '浏览全部曲库', 'subtle', '全部歌曲 ›')}</div>
+      <div class="grid">${catalog.playlists.map(albumCard).join('')}</div></section>`;
+    content.innerHTML = albums + '<div class="inline-personal">' + personalLists() + '</div>';
   } else {
-    const addButton = actionButton('+', queued ? '已在播放队列中' : '加入播放队列', () => queueTrack(track));
-    addButton.disabled = queued;
-    actions.append(
-      addButton,
-      actionButton('\u266b', '加入歌单', () => openPlaylistDialog(track)),
-      favoriteButton,
-      actionButton('\u2197', '在哔哩哔哩中打开', () => openTrackSource(track))
-    );
+    const tracks = { library: catalog.tracks.map(edited), favorites: getFavoriteTracks(state),
+      recent: getRecentTracks(state), queue: state.queue }[page];
+    content.innerHTML = listing(tracks, pages[page]);
   }
-
-  card.append(image, meta, actions);
-  return card;
+  renderPlayer();
 }
 
-function createTrackMenu(items) {
-  const menu = document.createElement('details');
-  menu.className = 'track-menu';
-  const summary = document.createElement('summary');
-  summary.textContent = '\u22ef';
-  summary.title = '更多操作';
-  summary.setAttribute('aria-label', '更多操作');
+function pageHash() {
+  return page + (opened ? '/' + (opened.local ? 'mine' : 'list') + '/' + encodeURIComponent(opened.id) : '');
+}
 
-  const panel = document.createElement('div');
-  panel.className = 'track-menu-panel';
-  items.forEach(({ label, disabled, danger, onClick }) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = label;
-    button.disabled = Boolean(disabled);
-    button.classList.toggle('is-danger', Boolean(danger));
-    button.addEventListener('click', async () => {
-      menu.open = false;
-      await onClick();
+function go(view, detail = null) {
+  page = view;
+  opened = detail;
+  search.value = '';
+  remote = null;
+  main.scrollTop = 0;
+  if (full) history.replaceState(null, '', '#' + pageHash());
+  render();
+}
+
+function showDialog(title, html, submit = null) {
+  dialog.innerHTML = `<div class="heading"><h2 id="heading">${escape(title)}</h2>${button('close', 'close', '关闭')}</div>
+    <form>${html}<div id="formError" role="alert"></div>
+    ${submit ? '<button class="primary submit">保存</button>' : ''}</form>`;
+  dialog.querySelector('form').onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+      await submit?.();
+      dialog.close();
     });
-    panel.append(button);
+  };
+  if (!dialog.open) dialog.showModal();
+  dialog.querySelector('input:not([type=file])')?.select();
+}
+
+function editSong(track) {
+  showDialog('歌曲信息', `<label>歌名<input id="title" required maxlength="200" value="${escape(track.title)}"></label>
+    <label>歌手<input id="artist" maxlength="120" placeholder="未知歌手" value="${escape(track.artist)}"></label>
+    <dl><dt>UP 主</dt><dd>${escape(track.uploader || '暂无信息')}</dd>
+    <dt>原视频</dt><dd>${escape(track.videoTitle || track.bvid || track.id)}</dd></dl>
+    ${button('source', 'link', '打开原视频', 'subtle', '在 B 站查看原视频')}`, async () => {
+    await update('updateTrackMetadata', track, { title: $('#title').value.trim(), artist: $('#artist').value.trim() });
+    notify('已在本机保存歌曲信息');
   });
-
-  menu.append(summary, panel);
-  return menu;
 }
 
-function actionButton(text, label, onClick) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.textContent = text;
-  button.title = label;
-  button.setAttribute('aria-label', label);
-  button.addEventListener('click', onClick);
-  return button;
+function showMenu(track) {
+  const index = state.queue.findIndex((item) => item.id === track.id);
+  const queue = page === 'queue' && !query();
+  const action = (id, name, text, disabled = false) => button(id, name, text, 'menu-item', text, disabled);
+  showDialog(track.title,
+    action('edit', 'edit', '歌曲信息与编辑') +
+    action('toList', 'note', '加入歌单') +
+    action('playNext', 'next', '下一首播放', state.selectedTrackId === track.id) +
+    (!queue ? action('add', 'add', index === -1 ? '加入播放队列' : '已在播放队列', index !== -1) : '') +
+    action('source', 'link', '打开原视频') +
+    (queue ? action('up', 'up', '上移', index < 1) + action('down', 'down', '下移', index === state.queue.length - 1)
+      + action('remove', 'close', '从队列移除') : '') +
+    (opened?.local && !query() ? action('removeFromList', 'close', '从歌单移除') : ''));
 }
 
-function updateSearchBusy(isBusy) {
-  elements.searchButton.disabled = isBusy;
-  elements.input.setAttribute('aria-busy', String(isBusy));
+function choosePlaylist(track) {
+  showDialog('加入歌单', button('createWithSong', 'add', '新建歌单', 'menu-item accent', '新建歌单') +
+    state.playlists.map((list) => {
+      const has = list.trackIds.includes(track.id);
+      return `<button type="button" class="menu-item" data-action="choose" data-album="${escape(list.id)}" ${has ? 'disabled' : ''}>
+        ${icon(has ? 'done' : 'note')}${escape(list.name)}${has ? ' · 已加入' : ''}</button>`;
+    }).join(''));
 }
 
-function updatePlaybackBusy(isBusy) {
-  isPlaybackPending = isBusy;
-  renderNowPlaying();
-}
-function setMessage(text) {
-  elements.message.textContent = text || '';
+function namePlaylist(list, track) {
+  showDialog(list ? '重命名歌单' : '新建歌单',
+    `<label>歌单名称<input id="name" maxlength="60" required value="${escape(list?.name)}" placeholder="给歌单起个名字"></label>`,
+    async () => {
+      const name = $('#name').value.trim();
+      if (!name) throw new Error('请输入歌单名称');
+      const id = list?.id || crypto.randomUUID();
+      if (list) await update('renamePlaylist', id, name);
+      else if (track) await update('createPlaylistWithTrack', name, id, track);
+      else await update('createPlaylist', name, id);
+      if (!track) {
+        state = hydrateState(await loadState(state));
+        go('home', { id, local: true });
+      }
+      else notify('已加入「' + name + '」');
+    });
 }
 
-function setImageSource(image, src) {
-  image.src = src || DEFAULT_COVER;
-}
-
-function sendMessage(message) {
-  if (!globalThis.chrome?.runtime?.sendMessage) {
-    return Promise.resolve({ ok: false, error: '请在 Chrome 扩展中使用' });
+async function play(tracks, startTrackId) {
+  if (busy) return;
+  busy = true;
+  $('#toggle').setAttribute('aria-busy', 'true');
+  notify('正在连接音频…', 0);
+  try {
+    if (tracks) await send('PLAY_COLLECTION', { tracks, startTrackId });
+    else await send('PLAYER_COMMAND', { command: startTrackId });
+  } finally {
+    busy = false;
+    $('#toggle').removeAttribute('aria-busy');
+    notify('');
   }
-  return globalThis.chrome.runtime.sendMessage(message).catch((error) => ({
-    ok: false,
-    error: error?.message || '扩展后台服务不可用'
-  }));
 }
+
+async function act(target) {
+  const action = target.dataset.action;
+  const id = target.closest('[data-album]')?.dataset.album;
+  const list = selectedList();
+  const row = target.closest('[data-index]');
+  if (row) focusedTrack = visibleTracks[Number(row.dataset.index)];
+  const track = focusedTrack;
+  switch (action) {
+    case 'download': return downloadBackup();
+    case 'open': return go('home', { id, local: false });
+    case 'openLocal': return go('home', { id, local: true });
+    case 'back': return go('home');
+    case 'toLibrary': return go('library');
+    case 'playAlbum': return play(catalog.playlists.find((item) => item.id === id).tracks.map(edited));
+    case 'saveList':
+      await update('importPlaylist', list);
+      return notify('已保存到我的歌单');
+    case 'create': return namePlaylist();
+    case 'createWithSong': return namePlaylist(null, track);
+    case 'rename': return namePlaylist(list);
+    case 'delete':
+      if (!confirm('删除歌单「' + list.name + '」？收藏和播放队列会保留。')) return;
+      await update('removePlaylist', list.id);
+      return go('home');
+    case 'clear':
+      if (!confirm('确定清空' + pages[page] + '？' + (page === 'queue' ? '播放会停止。' : ''))) return;
+      if (page === 'queue') return send('CLEAR_QUEUE');
+      return update(page === 'recent' ? 'clearRecentTracks' : 'clearFavoriteTracks');
+    case 'playAll': return play(query() ? visibleTracks.slice(0, localCount) : visibleTracks);
+    case 'play':
+      if (query()) return play(Number(row.dataset.index) < localCount
+        ? visibleTracks.slice(0, localCount) : visibleTracks.slice(localCount), track.id);
+      if (page === 'queue') {
+        if (track.id === state.selectedTrackId) return togglePlayback();
+        return send('PLAY_TRACK', { track });
+      }
+      return play(visibleTracks, track.id);
+    case 'favorite': return update('favoriteTrack', track);
+    case 'more': return showMenu(track);
+    case 'edit': return editSong(track);
+    case 'toList': return choosePlaylist(track);
+    case 'source': return window.open(track.url, '_blank', 'noopener,noreferrer');
+    case 'web': return window.open('https://search.bilibili.com/all?keyword=' + encodeURIComponent(query()), '_blank', 'noopener,noreferrer');
+    case 'online': return searchOnline();
+  }
+  dialog.close();
+  switch (action) {
+    case 'choose':
+      await update('addTrackToPlaylist', id, track);
+      return notify('已加入歌单');
+    case 'add':
+      return notify((await update('addToQueue', track)).addedCount ? '已加入队列' : '已在队列中');
+    case 'playNext':
+      await update('queueTrackNext', track);
+      return notify('已排到下一首');
+    case 'up': case 'down': return update('moveQueueItem', track.id, action === 'up' ? -1 : 1);
+    case 'remove': return send('REMOVE_QUEUE_TRACK', { trackId: track.id });
+    case 'removeFromList': return update('removeTrackFromPlaylist', list.id, track.id);
+  }
+}
+
+async function searchOnline() {
+  const term = query();
+  if (!term || online()?.pending) return;
+  if (matchingSource(term)) return notify('已在曲库找到这个视频');
+  const request = remote = { term, pending: true };
+  render();
+  try {
+    request.tracks = (await send('SEARCH_BILIBILI', { query: term })).tracks;
+  } catch (error) {
+    request.error = error.message;
+  } finally {
+    request.pending = false;
+    if (remote === request) render();
+  }
+}
+
+function range(input, fraction) {
+  input.style.setProperty('--filled', (Math.min(1, Math.max(0, fraction || 0)) * 100) + '%');
+}
+
+function renderTime() {
+  if (seeking || !catalog) return;
+  const audio = status?.trackId === state.selectedTrackId ? status : null;
+  const seconds = audio?.currentTime ?? state.playbackPosition;
+  const progress = $('#progress');
+  progress.disabled = !audio?.duration;
+  progress.max = audio?.duration || 1;
+  progress.value = audio?.duration ? seconds : 0;
+  range(progress, progress.value / progress.max);
+  $('#elapsed').textContent = time(seconds);
+  $('#duration').textContent = audio?.duration ? time(audio.duration) : current?.duration || '00:00';
+}
+
+function renderPlayer() {
+  current = getSelectedTrack(state) || edited(catalog.tracks[0]);
+  $('#playing').innerHTML = cover(current) + trackText(current);
+  $('#playing').title = current.title + ' · ' + (current.artist || '未知歌手') + ' · 歌曲信息';
+  const liked = state.favoriteIds.includes(current.id);
+  setIcon('#like', liked ? 'liked' : 'heart', liked ? '取消收藏' : '收藏', liked);
+  setIcon('#toggle', state.isPlaying ? 'pause' : 'play', state.isPlaying ? '暂停' : '播放');
+  setIcon('#mode', state.playMode === 'queue' ? 'repeat' : state.playMode, modes[state.playMode], state.playMode !== 'sequence');
+  setIcon('#mute', state.volume ? 'volume' : 'mute', state.volume ? '静音' : '恢复音量');
+  $('#volume').value = state.volume;
+  range($('#volume'), state.volume);
+  $('#prev').disabled = $('#next').disabled = !state.queue.length;
+  renderTime();
+}
+
+function togglePlayback() {
+  if (!state.queue.length) return play(catalog.tracks.map(edited));
+  return play(null, 'toggle-playback');
+}
+
+function openBackup() {
+  showDialog('备份与恢复', `<p>备份本机的收藏、个人歌单与改过的歌曲信息，不包含音频或播放记录。</p>
+    ${button('download', 'backup', '导出备份', 'soft', '导出备份')}
+    <label>从备份合并<input type="file" accept=".json,application/json" id="restore"></label>
+    <small>合并会保留本机已有的歌单和手动修改过的歌曲信息。</small>`);
+  $('#restore').onchange = () => run(async () => {
+    const file = $('#restore').files[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) throw new Error('备份文件不能超过 8 MB');
+    let backup;
+    try { backup = JSON.parse(await file.text()); }
+    catch { throw new Error('请使用 GingerPlayer 导出的 JSON 备份'); }
+    await update('mergeLibrary', backup);
+    dialog.close();
+    notify('已合并备份，原有数据已保留');
+  });
+}
+
+async function downloadBackup() {
+  state = hydrateState(await loadState(state, { strict: true }));
+  const file = new Blob([JSON.stringify(exportLibrary(state), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = 'GingerPlayer-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+
+function bindControls() {
+  for (const el of document.querySelectorAll('[data-icon]')) {
+    el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon));
+    if (el.title) el.setAttribute('aria-label', el.title);
+  }
+  document.addEventListener('click', (event) => {
+    const target = event.target.closest('button');
+    if (target?.dataset.page) go(target.dataset.page);
+    if (target?.dataset.action) run(() => act(target));
+    if (event.target === dialog) dialog.close();
+  });
+  document.addEventListener('error', (event) => {
+    if (event.target.tagName === 'IMG') event.target.remove();
+  }, true);
+  $('#finder').onsubmit = (event) => {
+    event.preventDefault();
+    if (query()) run(searchOnline);
+  };
+  search.oninput = () => {
+    remote = null;
+    main.scrollTop = 0;
+    render();
+  };
+  $('#expand').onclick = () => {
+    const url = new URL('popup.html?full=1#' + pageHash(), location.href);
+    if (query()) url.hash += '/q/' + encodeURIComponent(query());
+    if (inExtension) chrome.tabs.create({ url: url.href });
+    else window.open(url.href);
+  };
+  $('#current').onclick = () => run(async () => {
+    const track = (await send('GET_CURRENT_TAB_TRACK')).track;
+    const result = await update('addToQueue', matchingSource(track.url) || track);
+    notify(result.addedCount ? '当前视频已加入队列' : '已在播放队列');
+  });
+  $('#backup').onclick = openBackup;
+  $('#refresh').onclick = () => run(async () => {
+    $('#refresh').disabled = true;
+    try {
+      catalog = await refreshCatalog(seed);
+      render();
+      notify(catalog.cacheFailed ? '已更新，未能写入缓存' : '曲库已更新 · ' + catalog.tracks.length + ' 首');
+    } catch {
+      notify('无法更新曲库，继续使用本地曲库');
+    } finally {
+      $('#refresh').disabled = false;
+    }
+  });
+  $('#playing').onclick = () => editSong(focusedTrack = current);
+  $('#like').onclick = () => run(() => update('favoriteTrack', current));
+  $('#toggle').onclick = () => run(togglePlayback);
+  $('#prev').onclick = () => run(() => play(null, 'previous-track'));
+  $('#next').onclick = () => run(() => play(null, 'next-track'));
+  $('#showQueue').onclick = () => go('queue');
+  $('#mode').onclick = () => run(async () => {
+    const order = Object.keys(modes);
+    const mode = order[(order.indexOf(state.playMode) + 1) % order.length];
+    await update('setPlayMode', mode);
+    notify(modes[mode]);
+  });
+  $('#mute').onclick = () => run(() => {
+    if (state.volume) lastVolume = state.volume;
+    return send('SET_VOLUME', { volume: state.volume ? 0 : lastVolume });
+  });
+  const volume = $('#volume');
+  volume.oninput = () => range(volume, volume.value);
+  volume.onchange = () => run(() => send('SET_VOLUME', { volume: Number(volume.value) }));
+  const progress = $('#progress');
+  progress.oninput = () => {
+    seeking ||= status?.playbackId;
+    range(progress, progress.value / progress.max);
+    $('#elapsed').textContent = time(Number(progress.value));
+  };
+  progress.onchange = () => run(async () => {
+    try {
+      await send('SEEK_PLAYBACK', { playbackId: seeking, currentTime: Number(progress.value) });
+    } finally {
+      seeking = false;
+      renderTime();
+    }
+  });
+  progress.onpointercancel = () => { seeking = false; renderTime(); };
+  document.onkeydown = (event) => {
+    if (dialog.open || event.altKey || event.ctrlKey || event.metaKey || event.target.matches('input,textarea')) return;
+    if (event.key === '/') {
+      event.preventDefault();
+      search.focus();
+    } else if (event.code === 'Space' && !event.target.closest('button')) {
+      event.preventDefault();
+      run(togglePlayback);
+    } else if (event.key === 'Escape' && opened) go('home');
+  };
+}
+
+async function init() {
+  const storage = globalThis.chrome?.storage;
+  const [data, saved, cache] = await Promise.all([
+    fetch(new URL('./data/catalog.json', import.meta.url)).then((res) => res.json()),
+    loadState(createInitialState()), storage?.local.get(cacheKey).catch(() => ({}))
+  ]);
+  seed = data;
+  try { catalog = buildCatalog(cache?.[cacheKey] ?? seed); }
+  catch { catalog = buildCatalog(seed); }
+  state = hydrateState(saved);
+  bindControls();
+  const [route, initialQuery] = location.hash.slice(1).split('/q/');
+  const [view, kind, id] = route.split('/');
+  go(Object.hasOwn(pages, view) ? view : 'home', id ? { id: decodeURIComponent(id), local: kind === 'mine' } : null);
+  if (initialQuery) {
+    search.value = decodeURIComponent(initialQuery);
+    render();
+  }
+  if (!inExtension) return;
+  subscribeState((next) => {
+    const newError = next.error && next.error !== state.error;
+    state = hydrateState(next);
+    render();
+    if (newError) notify(state.error, 5000);
+  });
+  storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[cacheKey]?.newValue) {
+      catalog = buildCatalog(changes[cacheKey].newValue);
+      render();
+    }
+  });
+  if (!full) send('GET_CURRENT_TAB_TRACK').then(() => $('#current').hidden = false).catch(() => {});
+  let polling = false;
+  async function poll() {
+    if (document.hidden || polling || busy) return;
+    polling = true;
+    try { await send('GET_PLAYBACK_STATUS'); }
+    catch { notify('播放器已断开，请重新打开'); clearInterval(timer); }
+    finally { polling = false; }
+  }
+  const timer = setInterval(poll, 1000);
+  document.addEventListener('visibilitychange', poll);
+  await poll();
+}
+
+init().catch((error) => {
+  console.error(error);
+  content.textContent = '加载失败，请重新打开 GingerPlayer。';
+});
