@@ -116,3 +116,40 @@ test('read-only fallback works without a DB and mutations require a management t
   assert.equal((await worker.fetch(write, {})).status, 503);
   assert.equal((await worker.fetch(write, { ADMIN_TOKEN: crypto.randomUUID() })).status, 401);
 });
+
+test('upstream failure preserves known video credits and uses the original verified cover', async (t) => {
+  const { request, sqlite } = fixture(t);
+  const song = catalog.tracks[0];
+  const resized = song.cover.replace(/i\d+\.hdslb/, 'i1.hdslb') + '@672w_378h_1c.webp';
+  sqlite.prepare('INSERT INTO videos (bvid, title, cover) VALUES (?, ?, ?)').run(song.bvid, song.videoTitle, resized);
+  sqlite.prepare('INSERT INTO songs (id, bvid, title, artist) VALUES (?, ?, ?, ?)')
+    .run(song.songId, song.bvid, '我的歌名', song.artist);
+  t.mock.method(globalThis, 'fetch', async () => new Response('unavailable', { status: 502 }));
+  const { video } = await request('bilibili/' + song.bvid);
+  assert.equal(video.source, 'catalog');
+  assert.equal(video.songTitle, '我的歌名');
+  assert.equal(video.uploader, song.uploader);
+  assert.equal(video.artist, song.artist);
+  assert.equal(video.cover, song.cover);
+  assert.equal((await request('library')).tracks[0].cover, song.cover);
+  assert.equal((await request('catalog')).videos[0].cover, resized);
+  const custom = 'https://i2.hdslb.com/bfs/archive/abcdef.jpg';
+  sqlite.prepare('UPDATE videos SET cover = ?').run(custom);
+  assert.equal((await request('library')).tracks[0].cover, custom);
+  await request('bilibili/av170001', 'GET', undefined, 502);
+});
+
+test('a cover denied at the edge falls back only to a verified archive URL', async (t) => {
+  const get = (url) => worker.fetch(new Request('https://example.org/api/cover?url=' + encodeURIComponent(url)), {});
+  t.mock.method(globalThis, 'fetch', async () => new Response('unavailable', { status: 502 }));
+  const original = catalog.tracks[0].cover;
+  const response = await get(original);
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('Location'), original);
+  assert.equal(response.headers.get('Referrer-Policy'), 'no-referrer');
+  for (const value of [original + '?next=abc', 'https://i0.hdslb.com/other', 'https://example.org/image.jpg']) {
+    const rejected = await get(value);
+    assert.ok(rejected.status >= 400);
+    assert.equal(rejected.headers.has('Location'), false);
+  }
+});

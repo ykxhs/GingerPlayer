@@ -163,7 +163,8 @@ function setMetadataState(state, value = '') {
     return;
   }
   if (state === 'success') {
-    elements.metadataStatus.textContent = editingId ? '' : '已读取视频，请核对歌名和歌手';
+    const prompt = value.source === 'catalog' ? '已读取曲库记录，请核对歌名和歌手' : '已读取视频，请核对歌名和歌手';
+    elements.metadataStatus.textContent = editingId ? '' : prompt;
     elements.metadataCover.src = coverProxyUrl(value.cover);
     elements.metadataTitle.textContent = value.title || value.bvid;
     elements.metadataMeta.textContent = [value.bvid, value.uploader, value.duration ? formatTime(value.duration) : ''].filter(Boolean).join(' · ');
@@ -184,11 +185,27 @@ function normalizeVideoInput(value) {
 async function fetchVideoMetadata(id, signal) {
   try {
     const response = await request(`/api/bilibili/${encodeURIComponent(id)}`, { signal });
+    if (!response.video?.bvid) throw new Error('未返回视频信息');
     return response.video;
   } catch (error) {
     if (signal.aborted) throw error;
     return fetchMetadataJsonp(id, signal);
   }
+}
+
+// JSONP returns the raw video title. Only suggest credits for one clearly quoted song.
+function fallbackCredits(videoTitle, uploader) {
+  const match = videoTitle.match(/^([^《》]*)《([^《》]+(?:《[^《》]+》[^《》]*)?)》([^《》]*)$/);
+  if (!match) return { songTitle: '', artist: '' };
+  const songTitle = match[2].replace(/[（(]《[^》]+》[^）)]*曲[）)]$/, '').trim();
+  const artist = [match[1], match[3]].map((part) => part
+    .replace(/【[^】]*】|\[[^\]]*\]/g, '')
+    .trim()
+    .replace(/^(?:在)?(?:百万(?:级|豪装)?|专业|顶级)?录音(?:室|棚)(?:大声听|试听|听)?\s*/, '')
+    .replace(/^[\s·|丨:：—–-]+|[\s·|丨:：—–-]+$/g, '')
+  ).find((name) => name && name !== uploader && name.length <= 48 &&
+    !/录音|音质|翻唱|推荐|合集|经典|歌词|完整版|单曲循环|无损|听歌|hi[\s-]?res|\b(?:mv|live)\b|[，,：:。！!？?]/i.test(name));
+  return { songTitle, artist: artist || '' };
 }
 
 // Run third-party JSONP in an opaque origin so it cannot read the admin form or session storage.
@@ -212,15 +229,20 @@ function fetchMetadataJsonp(id, signal) {
       if (event.source !== frame.contentWindow || event.origin !== 'null') return;
       const info = event.data?.video;
       cleanup();
-      if (!info || !normalizeVideoInput(info.bvid)) {
+      const bvid = normalizeVideoInput(info?.bvid);
+      if (!bvid || (id.startsWith('av') ? 'av' + info.aid !== id : bvid !== id)) {
         reject(new Error('视频读取失败，可手动填写'));
         return;
       }
+      const videoTitle = String(info.title || id).trim().slice(0, 160);
+      const uploader = String(info.owner?.name || '').trim().slice(0, 120);
       resolve({
-        bvid: normalizeVideoInput(info.bvid),
-        title: String(info.title || id).trim().slice(0, 160),
+        bvid,
+        title: videoTitle,
+        videoTitle,
+        uploader,
+        ...fallbackCredits(videoTitle, uploader),
         cover: String(info.pic || '').trim().replace(/^\/\//, 'https://').replace(/^http:/i, 'https:'),
-        uploader: String(info.owner?.name || '').trim().slice(0, 120),
         duration: Math.max(0, Math.round(Number(info.duration) || 0))
       });
     };

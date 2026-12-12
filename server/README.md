@@ -1,5 +1,7 @@
 # GingerPlayer 曲库服务
 
+[公开曲库](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/) · [曲库管理](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/admin.html) · [公开数据](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/api/library)
+
 `/` 展示精选歌单和歌曲。选中歌单后可以复制地址分享。可按歌名、歌手、UP 主、视频标题或 BV 号查找，点播放按钮会在哔哩哔哩打开对应片段。歌曲信息与视频来源分开保存，多个片段可以共用一个视频。
 
 ## 预览网页
@@ -27,6 +29,8 @@ npm test
 
 ## 数据与权限
 
+- 若上游视频接口暂不可用，已收录视频可用数据库中的信息填充，返回值带有 `source: "catalog"` 标记。管理页对尚未收录的视频可尝试浏览器端读取，也支持手动录入。
+- 封面服务读取失败时，已验证的哔哩哔哩存档图片可以在浏览器中直接加载。该请求不发送来源页地址。
 - `GET /api/library` 公开返回 `tracks` 和 `playlists`，结构与 [内置曲库](../src/data/catalog.json) 相同。歌单通过有序的 `songIds` 引用歌曲。时间单位为秒。数据库为空时，公开页面展示内置曲库，管理页仅显示数据库中的内容。
 - 如果历史曲名或歌手仍与 [初次导入的文字](src/legacy-credits.json) 完全相同，并且视频与歌曲编号都匹配，公开曲库使用内置曲库的校对版本。管理页始终显示数据库原文，单独修改歌名或歌手后会保留修改。
 - `GET /api/catalog`、`GET /api/videos`、`GET /api/videos/{bvid}/songs` 和 `GET /api/playlists` 保留旧版读取格式。歌名和歌手使用 `title`、`artist`，原视频标题和 UP 主使用 `videoTitle`、`uploader`。

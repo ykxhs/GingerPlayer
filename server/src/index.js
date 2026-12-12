@@ -71,7 +71,16 @@ async function routeApi(request, env, pathname, searchParams) {
 
   const metadataMatch = pathname.match(/^\/api\/bilibili\/([^/]+)$/);
   if (request.method === 'GET' && metadataMatch) {
-    return json({ ok: true, video: await fetchBilibiliMetadata(decodeURIComponent(metadataMatch[1])) });
+    const bvid = normalizeVideoId(decodeURIComponent(metadataMatch[1]));
+    if (!bvid) throw new ValidationError('视频编号格式不正确');
+    try {
+      return json({ ok: true, video: await fetchBilibiliMetadata(bvid) });
+    } catch (error) {
+      if (!(error instanceof UpstreamError)) throw error;
+      const saved = await savedMetadata(env.DB, bvid);
+      if (!saved) throw error;
+      return json({ ok: true, video: saved });
+    }
   }
 
   const songsMatch = pathname.match(/^\/api\/videos\/([^/]+)\/songs$/);
@@ -116,7 +125,7 @@ async function getLibrary(db) {
     ...publicCredits(song),
     videoTitle: video.videoTitle,
     uploader: video.uploader,
-    cover: video.cover,
+    cover: publicCover(video),
     duration: video.duration,
     startTime: song.start_time,
     endTime: song.end_time
@@ -158,6 +167,31 @@ function sourceFields(video) {
     videoTitle: video.title,
     uploader: video.uploader || verified?.uploader || '',
     duration: video.duration || verified?.duration || 0
+  };
+}
+
+// Some old entries store resized versions of the same archive image.
+// Keep custom covers intact if the image itself has changed.
+function publicCover(video) {
+  const verified = verifiedVideos.get(video.bvid);
+  const archive = (url) => /^https:\/\/i\d+\.hdslb\.com(\/bfs\/archive\/[a-f0-9]+\.jpg)(?:@[^/]+)?$/i.exec(url)?.[1];
+  const original = archive(verified?.cover);
+  return original && original === archive(video.cover) ? verified.cover : video.cover;
+}
+
+async function savedMetadata(db, bvid) {
+  if (!db) return null;
+  await ensureVideoSources(db);
+  const video = await db.prepare(`
+    SELECT v.bvid, v.title, v.cover, vs.uploader, vs.duration
+    FROM videos v LEFT JOIN video_sources vs ON vs.bvid = v.bvid WHERE v.bvid = ?
+  `).bind(bvid).first();
+  if (!video) return null;
+  const songs = await getSongs(db, bvid);
+  const credits = songs.length === 1 ? publicCredits(songs[0]) : null;
+  return {
+    bvid, title: video.title, ...sourceFields(video), cover: publicCover(video),
+    songTitle: credits?.title || '', artist: credits?.artist || '', source: 'catalog'
   };
 }
 
@@ -394,19 +428,23 @@ export async function fetchBilibiliMetadata(value, fetchImpl = fetch) {
 
 async function proxyBilibiliCover(value) {
   const url = normalizeBilibiliImageUrl(value);
-  let response;
-  try {
-    response = await fetch(url, {
-      redirect: 'error',
-      signal: AbortSignal.timeout(8000),
-      headers: { Referer: 'https://www.bilibili.com/' },
-      cf: { cacheEverything: true, cacheTtl: 86400 }
+  const response = await fetch(url, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(4500),
+    headers: { Referer: 'https://www.bilibili.com/' },
+    cf: { cacheEverything: true, cacheTtl: 86400 }
+  }).catch(() => null);
+  const contentType = response?.headers.get('Content-Type') || '';
+  if (!response?.ok || !/^image\/(?:jpeg|png|webp|gif|avif)(?:;|$)/i.test(contentType)) {
+    // Only redirect to an archive image. Never forward arbitrary paths or query strings.
+    if (!/^https:\/\/i\d+\.hdslb\.com\/bfs\/archive\/[a-f0-9]+\.(?:jpg|png|webp)(?:@[\w.-]+)?$/i.test(url)) {
+      throw new UpstreamError('视频封面读取失败');
+    }
+    return new Response(null, {
+      status: 302,
+      headers: { Location: url, 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'public, max-age=300' }
     });
-  } catch {
-    throw new UpstreamError('暂时无法读取视频封面');
   }
-  const contentType = response.headers.get('Content-Type') || '';
-  if (!response.ok || !/^image\/(?:jpeg|png|webp|gif|avif)(?:;|$)/i.test(contentType)) throw new UpstreamError('视频封面读取失败');
   return new Response(response.body, {
     headers: {
       'Access-Control-Allow-Origin': '*',
@@ -504,7 +542,7 @@ async function serveAsset(request, env) {
   const frame = new URL(request.url).pathname === '/metadata.html';
   const policy = frame
     ? "default-src 'none'; script-src 'self' https://api.bilibili.com; base-uri 'none'; frame-ancestors 'self'"
-    : "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+    : "default-src 'self'; img-src 'self' data: https://*.hdslb.com/bfs/archive/; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'";
   headers.set('Content-Security-Policy', policy);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }

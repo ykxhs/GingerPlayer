@@ -6,7 +6,8 @@
 
 <p align="center">
   <a href="https://github.com/ykxhs/GingerPlayer/raw/refs/heads/main/downloads/GingerPlayer.zip"><strong>下载播放器 v0.3.0 · ZIP</strong></a>　·　
-  <a href="docs/catalog.md">浏览 59 首歌</a>　·　
+  <a href="https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/">在线选歌</a>　·　
+  <a href="docs/catalog.md">曲目表</a>　·　
   <a href="https://github.com/ykxhs/GingerPlayer/issues/new/choose">推荐歌曲或反馈问题</a>
 </p>
 
@@ -38,6 +39,8 @@
 <br clear="right">
 
 ## 曲库和音源
+
+[打开云端曲库](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/) 可以先搜歌、查看视频来源，点播放会在 B 站打开原视频。选中歌单后复制地址就能分享，例如[银幕与游戏原声](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?playlist=cinema)。如果网页暂时打不开，也可直接使用插件内置曲库。
 
 内置 [8 张歌单与 59 首歌曲](docs/catalog.md)，其中 58 首来自 [JLRS-LeoFM](https://space.bilibili.com/3493093607213343/)，另 1 首来自十月Free-music。歌曲信息随扩展安装，播放时向哔哩哔哩请求音频。点击右上角的刷新图标可以更新曲库。更新失败时仍可浏览和搜索本地曲目。
 
