@@ -7,7 +7,8 @@
     <meta name="description" content="浏览 GingerPlayer 精选歌单，按歌名、歌手或 UP 主查找哔哩哔哩音乐。">
     <title>精选曲库 · GingerPlayer</title>
     <link rel="icon" href="icon-48.png">
-    <link rel="preload" as="image" href="playlist-art.png">
+    <link rel="modulepreload" href="pagination.js">
+    <link rel="preload" as="image" href="playlist-art.png" fetchpriority="low">
     <link rel="stylesheet" href="library.css">
     <script type="module" src="library.js"></script>
   </head>
@@ -87,7 +88,7 @@
       <li>
         <span class="position" aria-hidden="true"></span>
         <div class="song">
-          <img alt="" width="48" height="48" loading="lazy">
+          <img alt="" width="48" height="48" loading="lazy" decoding="async" referrerpolicy="no-referrer">
           <div class="song-info">
             <strong></strong>
             <span class="mobile-artist"></span>

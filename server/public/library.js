@@ -116,7 +116,8 @@ function setCover(image, url) {
   const source = (value) => staticCatalog ? value : 'api/cover?url=' + encodeURIComponent(value);
   const preview = /^https:\/\/i\d+\.hdslb\.com\/bfs\/archive\/[a-f0-9]+\.(?:jpg|png|webp)$/i.test(url);
   const candidates = [];
-  if (preview) candidates.push(source(url + '@144w_144h_1c.webp'));
+  // Use the public CDN for small archive thumbnails. Keep the cover service as fallback.
+  if (preview) candidates.push(url + '@144w_144h_1c.webp');
   if (url) candidates.push(source(url));
   candidates.push('icon-48.png');
   function loadNext() {
