@@ -220,7 +220,7 @@ h1, h2 { font-size: 24px; letter-spacing: -0.5px; }
 }
 
 [data-art] {
-  background-image: url("playlist-art.png");
+  background-image: url("playlist-art.webp");
   background-size: 400% 200%;
 }
 

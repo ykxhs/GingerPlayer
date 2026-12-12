@@ -1,6 +1,7 @@
 /public/catalog.json
 /public/discovery.js
 /public/playlist-art.png
+/public/playlist-art.webp
 .dev.vars.*
 .env
 .env.*

@@ -10,7 +10,7 @@ Worker 在首页响应中附带公开曲库，浏览器收到后即可筛选、�
 
 ## 预览网页
 
-在 `server/` 中使用 Node.js 24 执行 `npm run build:public`，再通过本地 HTTP 服务打开 `.wrangler/public/`。这个目录只包含公开网页和内置曲库，可用于静态托管。播放和视频封面仍需联网。
+在 `server/` 中使用 Node.js 24 执行 `npm ci` 和 `npm run build:public`，再通过本地 HTTP 服务打开 `.wrangler/public/`。构建时会将插件的高清歌单封面转换为网页缩略图。这个目录只包含公开网页和内置曲库，可用于静态托管。播放和视频封面仍需联网。
 
 ## 本地管理
 
