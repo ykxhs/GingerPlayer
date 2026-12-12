@@ -42,6 +42,8 @@
 
 [打开云端曲库](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/) 可以先搜歌、查看视频来源，点播放会在 B 站打开原视频。选中歌单后复制地址就能分享，例如[银幕与游戏原声](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?playlist=cinema)。如果网页暂时打不开，也可直接使用插件内置曲库。
 
+「全部歌曲」默认每页 20 首，可改为 10 或 50 首。按 `/` 搜索整个列表，或按歌名、歌手、时长排序。想看最近加了哪些歌，可以选[最新收录](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?sort=latest)。列表上下都能翻页，底部可输入页码跳转。点「分享」会复制包含当前歌单、搜索词、排序和页码的链接。
+
 内置 [8 张歌单与 59 首歌曲](docs/catalog.md)，其中 58 首来自 [JLRS-LeoFM](https://space.bilibili.com/3493093607213343/)，另 1 首来自十月Free-music。歌曲信息随扩展安装，播放时向哔哩哔哩请求音频。点击右上角的刷新图标可以更新曲库。更新失败时仍可浏览和搜索本地曲目。
 
 歌名、歌手与 UP 主、视频原名分开显示。外部搜索结果会尝试从视频标题中识别歌曲。遇到误识别，点「··· → 歌曲信息与编辑」就能查看原视频并修正本机显示。

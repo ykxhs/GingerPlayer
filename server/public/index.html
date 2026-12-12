@@ -7,6 +7,7 @@
     <meta name="description" content="浏览 GingerPlayer 精选歌单，按歌名、歌手或 UP 主查找哔哩哔哩音乐。">
     <title>精选曲库 · GingerPlayer</title>
     <link rel="icon" href="icon-48.png">
+    <link rel="preload" as="image" href="playlist-art.png">
     <link rel="stylesheet" href="library.css">
     <script type="module" src="library.js"></script>
   </head>
@@ -23,33 +24,68 @@
         <h1 id="playlistHeading">精选歌单</h1>
         <div id="playlists"></div>
       </section>
-      <section aria-labelledby="songHeading">
+      <section id="catalog" aria-labelledby="songHeading">
         <div class="song-heading">
           <div class="section-title">
-            <h2 id="songHeading">全部歌曲</h2>
+            <h2 id="songHeading" tabindex="-1">全部歌曲</h2>
             <span id="songCount" role="status"></span>
             <button id="allSongs" type="button" hidden>查看全部</button>
           </div>
           <label class="search">
             <span class="sr-only">搜索歌名、歌手、UP 主或 BV 号</span>
-            <input id="query" type="search" placeholder="搜索歌名、歌手、UP 主或 BV 号" autocomplete="off" disabled>
+            <input id="query" type="search" placeholder="搜索歌名、歌手、UP 主或 BV 号" maxlength="120" aria-keyshortcuts="/" autocomplete="off" disabled>
           </label>
         </div>
+        <div id="tools" hidden>
+          <div class="settings">
+            <select id="sortBy" aria-label="歌曲排序">
+              <option value="default">默认顺序</option>
+              <option value="latest">最新收录</option>
+              <option value="title">按歌名排序</option>
+              <option value="artist">按歌手排序</option>
+              <option value="duration">时长从短到长</option>
+            </select>
+            <select id="pageSize" aria-label="每页歌曲数">
+              <option value="10">每页 10 首</option>
+              <option value="20" selected>每页 20 首</option>
+              <option value="50">每页 50 首</option>
+            </select>
+            <button id="share" type="button" title="复制当前列表链接">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" aria-hidden="true">
+                <path d="M10 7l3-3a5 5 0 0 1 7 7l-3 3m-3 3-3 3a5 5 0 0 1-7-7l3-3m1 6 8-8"/>
+              </svg>
+              <span>分享</span>
+            </button>
+          </div>
+          <nav id="paginationTop" class="pager" aria-label="歌曲列表上方翻页" hidden></nav>
+        </div>
         <div class="columns" aria-hidden="true">
+          <span>序号</span>
           <span>歌曲</span>
           <span>歌手</span>
           <span>视频来源</span>
           <span>时长</span>
         </div>
         <ol id="songs"></ol>
+        <div id="pageFooter" hidden>
+          <span id="pageRange" role="status"></span>
+          <nav id="paginationBottom" class="pager" aria-label="歌曲列表下方翻页"></nav>
+          <form id="pageJump">
+            <label>跳至 <input id="pageInput" type="number" inputmode="numeric" min="1" required aria-label="目标页码"> 页</label>
+            <button type="submit">跳转</button>
+          </form>
+        </div>
         <div id="empty">
           <span id="feedback" role="status">正在读取曲库…</span>
+          <button id="clearSearch" type="button" hidden>清空搜索</button>
           <button id="retry" type="button" hidden>重新加载</button>
         </div>
+        <div id="notice" role="status" hidden></div>
       </section>
     </main>
     <template id="songRow">
       <li>
+        <span class="position" aria-hidden="true"></span>
         <div class="song">
           <img alt="" width="48" height="48" loading="lazy">
           <div class="song-info">

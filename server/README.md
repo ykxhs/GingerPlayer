@@ -4,6 +4,8 @@
 
 `/` 展示精选歌单和歌曲。选中歌单后可以复制地址分享。可按歌名、歌手、UP 主、视频标题或 BV 号查找，点播放按钮会在哔哩哔哩打开对应片段。歌曲信息与视频来源分开保存，多个片段可以共用一个视频。
 
+网页一次读取完整曲库，在浏览器内筛选、排序和分页。分享链接可以包含 `playlist`、`page`、`size` 和 `sort`，例如 [每页 10 首，按歌手排序的第 2 页](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?size=10&sort=artist&page=2)。搜索词保存在链接的 `#q=` 片段中，打开链接时不会随网页请求发送到服务器。
+
 ## 预览网页
 
 在 `server/` 中使用 Node.js 24 执行 `npm run build:public`，再通过本地 HTTP 服务打开 `.wrangler/public/`。这个目录只包含公开网页和内置曲库，可用于静态托管。播放和视频封面仍需联网。

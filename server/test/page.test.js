@@ -103,7 +103,13 @@ test('public library displays playlists and search without exposing management c
   const home = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(home, /id="playlists"/);
   assert.match(home, /type="search"/);
-  assert.doesNotMatch(home, /<select|adminToken|admin\.html/);
+  assert.doesNotMatch(home, /adminToken|admin\.html/);
+  // Playlist selection stays visible. Only list preferences use a drop-down.
+  assert.deepEqual([...home.matchAll(/<select\b([^>]*)>/g)].map(([, attrs]) => attrs.match(/id="([^"]+)"/)?.[1]),
+    ['sortBy', 'pageSize']);
+  assert.match(home, /id="paginationTop"/);
+  assert.match(home, /id="paginationBottom"/);
+  assert.match(home, /id="pageJump"/);
 });
 
 test('single-song videos render as compact cards', async () => {
