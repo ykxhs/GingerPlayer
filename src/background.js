@@ -12,6 +12,9 @@ import { loadState, saveState } from './core/storage.js';
 
 let creatingOffscreenDocument = null;
 let pendingOperation = Promise.resolve();
+let autoAdvance = null;
+const maxAutoAttempts = 3;
+const checkpointInterval = 10;
 const libraryActions = {
   mergeLibrary, queueTrackNext, updateTrackMetadata,
   favoriteTrack(state, raw) {
@@ -39,6 +42,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 chrome.commands?.onCommand?.addListener((command) => {
+  command = interruptAdvance(command);
   enqueue((state) => handleCommand(state, command)).catch(() => {});
 });
 
@@ -48,6 +52,11 @@ enqueue(async (state) => {
 }).catch(() => {});
 
 async function handleMessage(message) {
+  if (message.type === 'PLAYER_COMMAND' || message.type === 'MEDIA_SESSION_COMMAND') {
+    message = { ...message, command: interruptAdvance(message.command) };
+  } else if (['PLAY_TRACK', 'PLAY_COLLECTION', 'CLEAR_QUEUE'].includes(message.type)) {
+    autoAdvance?.abort();
+  }
   if (message.type === 'SEARCH_BILIBILI') {
     const tracks = await searchBilibili(message.query);
     return enqueue(async (state) => {
@@ -58,6 +67,14 @@ async function handleMessage(message) {
   }
   if (message.type === 'GET_CURRENT_TAB_TRACK') return { ok: true, track: await getCurrentTabTrack() };
   return enqueue(async (state) => ({ ok: true, ...await applyPlayerMessage(state, message) }));
+}
+
+// Controls arrive before their serialized operations run. Cancel any in-flight
+// automatic load now, so a pause never waits for a list of dead sources.
+function interruptAdvance(command) {
+  if (!autoAdvance || !['pause', 'toggle-playback', 'next-track', 'previous-track'].includes(command)) return command;
+  autoAdvance.abort();
+  return command === 'toggle-playback' ? 'pause' : command;
 }
 
 function enqueue(operation) {
@@ -109,9 +126,17 @@ async function applyPlayerMessage(state, message) {
       const status = await readPlaybackStatus(state);
       if (!status || status.playbackId !== message.playbackId) throw new Error('当前歌曲已切换');
       const seeked = await sendOffscreenMessage({ action: 'seekTo', currentTime: message.currentTime });
-      if (seeked.paused) await persist({ ...state, playbackPosition: seeked.currentTime });
+      if (!seeked.ended && seeked.currentTime !== state.playbackPosition) {
+        await persist({ ...state, playbackPosition: seeked.currentTime });
+      }
       return { status: seeked };
     }
+    case 'OFFSCREEN_PLAYBACK_PROGRESS':
+      if (state.isPlaying && isCurrentPlayback(state, message) && message.currentTime >= state.playbackPosition + checkpointInterval) {
+        // A seek in the same playback may already have superseded the event.
+        await checkpoint(state, await readPlaybackStatus(state));
+      }
+      return;
     case 'GET_PLAYBACK_STATUS':
       return { status: await synchronizePlayback(state) };
     case 'OFFSCREEN_TRACK_ENDED':
@@ -155,28 +180,49 @@ async function handleCommand(state, command) {
   if (command !== 'play' && command !== 'toggle-playback') throw new Error('未知的播放控制');
   if (status?.paused === false) return { status };
   if (status && !status.ended) {
+    let resumed;
     try {
-      const resumed = await sendOffscreenMessage({ action: 'resume', volume: state.volume });
-      await persist(setPlaying({ ...markRecentlyPlayed(state, track), error: '' }, true));
-      return { status: resumed };
+      resumed = await sendOffscreenMessage({ action: 'resume', volume: state.volume });
     } catch {
       return { status: await startTrack(state, null, status.currentTime) };
     }
+    await commitPlayback(setPlaying({ ...markRecentlyPlayed(state, track), error: '' }, true), 'pause');
+    return { status: resumed };
   }
   return { status: await startTrack(state, null, status?.ended ? 0 : state.playbackPosition) };
 }
 
 async function startTrack(state, previous = null, currentTime = 0) {
-  const selected = getSelectedTrack(state);
-  const track = state.tracksById[selected.id] || selected;
-  let source;
+  let started;
   try {
-    source = await resolveBilibiliAudio(track);
+    started = await openTrack(state, currentTime);
   } catch (error) {
-    if (previous) await persist({ ...previous, error: error.message });
-    else await savePlaybackError(state, error.message);
+    if (previous && (!previous.playbackId || await readPlaybackStatus(previous))) {
+      await persist({ ...previous, error: error.message });
+    } else await savePlaybackError(state, error.message);
     throw error;
   }
+  await commitPlayback(started.next);
+  return started.status;
+}
+
+async function commitPlayback(state, rollback = 'stop') {
+  try {
+    await persist(state);
+  } catch (error) {
+    // Playback already started. Never leave audio running without a stored owner.
+    await sendOffscreenMessage({ action: rollback, playbackId: state.playbackId }).catch(() => {});
+    throw error;
+  }
+}
+
+async function openTrack(state, currentTime, signal) {
+  const selected = getSelectedTrack(state);
+  const track = state.tracksById[selected.id] || selected;
+  const request = signal && ((url, options) => fetch(url, {
+    ...options, signal: AbortSignal.any([signal, options.signal])
+  }));
+  const source = await resolveBilibiliAudio(track, request);
 
   const playingTrack = normalizeTrack({
     ...track,
@@ -188,18 +234,12 @@ async function startTrack(state, previous = null, currentTime = 0) {
     duration: track.duration || source.duration
   });
   const playbackId = crypto.randomUUID();
-  try {
-    const status = await sendOffscreenMessage({
-      action: 'play', source, track: playingTrack, volume: state.volume, currentTime, playbackId
-    });
-    const queue = state.queue.map((item) => item.id === track.id ? playingTrack : item);
-    const next = markRecentlyPlayed({ ...state, queue, playbackId, playbackPosition: currentTime, error: '' }, playingTrack);
-    await persist(setPlaying(next, true));
-    return status;
-  } catch (error) {
-    await savePlaybackError(state, error.message);
-    throw error;
-  }
+  const status = await sendOffscreenMessage({
+    action: 'play', source, track: playingTrack, volume: state.volume, currentTime, playbackId
+  }, signal);
+  const queue = state.queue.map((item) => item.id === track.id ? playingTrack : item);
+  const next = markRecentlyPlayed({ ...state, queue, playbackId, playbackPosition: currentTime, error: '' }, playingTrack);
+  return { next: setPlaying(next, true), status };
 }
 
 function isCurrentPlayback(state, status) {
@@ -223,15 +263,53 @@ async function synchronizePlayback(state) {
   const playbackId = status?.playbackId || null;
   if (state.isPlaying !== isPlaying || state.playbackId !== playbackId) {
     await persist({ ...setPlaying(state, isPlaying), playbackId, playbackPosition: status?.currentTime ?? state.playbackPosition });
-  }
+  } else await checkpoint(state, status);
   return status;
 }
 
+async function checkpoint(state, status) {
+  if (status && !status.paused && !status.ended && Number.isFinite(status.currentTime) &&
+      status.currentTime >= state.playbackPosition + checkpointInterval) {
+    await persist({ ...state, playbackPosition: status.currentTime });
+  }
+}
+
 async function advanceAfterEnd(state) {
-  const next = finishSelectedTrack(state, state.selectedTrackId);
-  if (next.isPlaying) return startTrack(next);
-  await persist(next);
-  return null;
+  let next = finishSelectedTrack(state, state.selectedTrackId);
+  if (!next.isPlaying) {
+    await persist(next);
+    return null;
+  }
+  const controller = autoAdvance = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
+  const tried = new Set();
+  let started, failure;
+  try {
+    while (true) {
+      next = { ...next, playbackPosition: 0, playbackId: null };
+      tried.add(next.selectedTrackId);
+      try {
+        started = await openTrack(next, 0, signal);
+        break;
+      } catch (error) {
+        failure = error;
+        if (signal.aborted || tried.size >= maxAutoAttempts || globalThis.navigator?.onLine === false) break;
+        const candidate = finishSelectedTrack(next, next.selectedTrackId);
+        if (!candidate.isPlaying || tried.has(candidate.selectedTrackId)) break;
+        next = candidate;
+      }
+    }
+  } finally {
+    autoAdvance = null;
+  }
+  if (!started) {
+    const reason = signal.aborted ? '连接音频超时' : failure.message;
+    await savePlaybackError(next, controller.signal.aborted ? '' : '自动播放已暂停，' + reason);
+    return null;
+  }
+  if (tried.size > 1) started.next.error = '已跳过 ' + (tried.size - 1) + ' 首暂时无法播放的歌曲';
+  await commitPlayback(started.next);
+  return started.status;
 }
 
 async function savePlaybackError(state, error) {
@@ -273,11 +351,29 @@ async function getCurrentTabTrack() {
   return track;
 }
 
-async function sendOffscreenMessage(message) {
+async function sendOffscreenMessage(message, signal) {
   if (message.action === 'play') await ensureOffscreenDocument();
-  const response = await chrome.runtime.sendMessage({ target: 'offscreen', ...message });
+  signal?.throwIfAborted();
+  const pending = chrome.runtime.sendMessage({ target: 'offscreen', ...message });
+  const response = signal ? await waitForPlayback(pending, message.playbackId, signal) : await pending;
   if (!response || response.ok === false) throw new Error(response?.error || '后台播放器无响应');
   return response;
+}
+
+async function waitForPlayback(pending, playbackId, signal) {
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    return await Promise.race([pending, cancelled]);
+  } catch (error) {
+    if (signal.aborted) await sendOffscreenMessage({ action: 'stop', playbackId }).catch(() => {});
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
 }
 
 async function ensureOffscreenDocument() {

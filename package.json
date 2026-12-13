@@ -1,11 +1,11 @@
 {
   "name": "ginger-player",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "支持哔哩哔哩音频后台播放的 Chrome 音乐播放器扩展。",
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "check": "node scripts/catalog-guide.js --check && node --check src/icons.js && node --check src/core/catalog.js && node --check src/core/discovery.js && node --check src/core/player-state.js && node --check src/core/bilibili-search.js && node --check src/core/bilibili-audio.js && node --check src/core/storage.js && node --check src/background.js && node --check src/popup.js && node --check src/offscreen.js && node --check scripts/diagnose-e2e.js && node --check scripts/visual-smoke.js && node --check scripts/extension-smoke.js && node --check scripts/bilibili-probe.js",
+    "check": "node scripts/catalog-guide.js --check && node --check src/icons.js && node --check src/core/catalog.js && node --check src/core/discovery.js && node --check src/core/library-search.js && node --check src/core/player-state.js && node --check src/core/bilibili-search.js && node --check src/core/bilibili-audio.js && node --check src/core/storage.js && node --check src/background.js && node --check src/popup.js && node --check src/offscreen.js && node --check scripts/diagnose-e2e.js && node --check scripts/visual-smoke.js && node --check scripts/extension-smoke.js && node --check scripts/bilibili-probe.js",
     "diagnose": "node scripts/diagnose-e2e.js",
     "visual:smoke": "node scripts/visual-smoke.js",
     "extension:smoke": "node scripts/extension-smoke.js",

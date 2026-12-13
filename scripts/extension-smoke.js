@@ -286,6 +286,28 @@ async function verifyPopup(send, url, screenshots) {
     .then(data => data.gingerPlayerState.playlists.length === 2 && data.gingerPlayerState.favoriteIds.length === 1)`, 'merge user backup');
   console.log('PASS JSON backup merge without duplicating favorite or existing playlists');
 
+  const searchFor = (term) => popup.evaluate(`(() => {
+    const field = document.querySelector('#search');
+    field.value = ${JSON.stringify(term)};
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+  })()`);
+  await searchFor(catalog.playlists[0].name);
+  await popup.waitFor(`document.querySelector('.matched-featured [data-action="playAlbum"]') &&
+    document.querySelector('.matched-playlists [data-action="openLocal"]')`, 'separate featured and personal playlist search results');
+  await popup.click('.matched-playlists [data-action="openLocal"]');
+  await popup.waitFor("!!document.querySelector('[data-action=rename]')", 'opening the local playlist result');
+  await popup.click('[data-action=back]');
+  await popup.waitFor("!!document.querySelector('.matched-playlists')", 'the restored playlist search');
+  await popup.evaluate(`chrome.runtime.sendMessage({type:'UPDATE_LIBRARY',action:'favoriteTrack',
+    args:[{id:'av123456',title:'本地收藏测试',artist:'小姜',duration:'3:5'}]})`);
+  await searchFor('本地收藏测试');
+  await popup.waitFor(`document.querySelector('[data-search-group="personal"] .song')?.innerText.includes('03:05') &&
+    !document.querySelector('[data-search-group="online"]')`, 'a saved non-catalog track without external search');
+  await searchFor('');
+  await popup.click('#nav [data-page="home"]');
+  await popup.click('.open-album');
+  console.log('PASS personal music search and playlist navigation');
+
   if (process.env.GINGER_LIVE === '1') await verifyPlayback(popup, send, url);
 }
 
@@ -335,6 +357,18 @@ async function verifyPlayback(popup, send, url) {
   assert.ok(!after.includes(seed) && after.every(id => /^catalog-song-\d+$/.test(id)));
   assert.equal((await status(reopened)).trackId, after[0]);
   console.log('PASS recommended playback with ' + after.length + ' curated songs, excluding the seed');
+  await reopened.evaluate(`(() => {
+    const slider = document.querySelector('#progress');
+    slider.value = 23;
+    for (const event of ['input','change']) slider.dispatchEvent(new Event(event));
+  })()`);
+  await reopened.waitFor(`chrome.storage.local.get('gingerPlayerState').then(({ gingerPlayerState: state }) =>
+    state.isPlaying && state.selectedTrackId === '${after[0]}' && state.playbackPosition >= 22)`, 'saving a seek while playing');
+  await reopened.evaluate("document.querySelector('.similar-songs .favorite').focus()");
+  await reopened.waitFor(`chrome.storage.local.get('gingerPlayerState').then(({ gingerPlayerState: state }) =>
+    state.playbackPosition >= 32)`, 'periodic playback checkpoint');
+  assert.ok(await reopened.evaluate("document.activeElement.matches('.similar-songs .favorite')"), 'saving progress should preserve keyboard focus');
+  console.log('PASS live playback checkpoints and keyboard focus');
   await reopened.evaluate("chrome.runtime.sendMessage({type:'CLEAR_QUEUE'})");
   console.log('PASS pause, seek, resume and automatic transition to the next track');
 }

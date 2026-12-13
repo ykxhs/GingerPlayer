@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildCatalog, cacheKey, fromLegacyApi, refreshCatalog, searchCatalog } from '../src/core/catalog.js';
+import { artIds, buildCatalog, cacheKey, fromLegacyApi, refreshCatalog, searchCatalog } from '../src/core/catalog.js';
+import bundled from '../src/data/catalog.json' with { type: 'json' };
 
 const recording = {
   bvid: 'BV1xx411c7mD', videoTitle: '录音棚合集', uploader: 'JLRS-LeoFM', duration: 480
@@ -28,6 +29,28 @@ test('catalog keeps distinct segments of one video and resolves songs in playlis
   assert.equal(playlists[0].name, '精选');
   assert.deepEqual(playlists[0].tracks, [tracks[2], tracks[0], tracks[1]]);
   assert.deepEqual(playlists[1].tracks, [tracks[1], tracks[2]]);
+});
+
+test('the cloud and bundled libraries keep the same song, cover and playlist order after refresh and reopen', async (t) => {
+  const storage = mockCache(t);
+  const cloud = { tracks: [...bundled.tracks].reverse(), playlists: [...bundled.playlists].reverse() };
+  const expected = buildCatalog(bundled);
+  assert.deepEqual(expected.playlists.map(({ id }) => id), artIds);
+  assert.deepEqual(buildCatalog(cloud), expected);
+  const updated = await refreshCatalog(bundled, async () => Response.json(cloud));
+  assert.deepEqual(updated, expected);
+  assert.deepEqual(buildCatalog(storage[cacheKey]), expected);
+  assert.equal(cloud.tracks[0], bundled.tracks.at(-1));
+  assert.equal(cloud.playlists[0], bundled.playlists.at(-1));
+});
+
+test('new playlists follow the built-in covers in natural ID order, preserving the editor song sequence', () => {
+  const playlists = ['new-10', 12, 'cinema', 'new-2', 5, '1', 'youth-pop']
+    .map((id) => ({ id, name: String(id), songIds: [3, 1, 2] }));
+  const catalog = buildCatalog({ ...seed, playlists });
+  assert.deepEqual(catalog.playlists.map(({ id }) => id), ['1', 'youth-pop', 'cinema', '5', '12', 'new-2', 'new-10']);
+  assert.deepEqual(catalog.playlists[0].tracks.map(({ songId }) => songId), [3, 1, 2]);
+  assert.deepEqual(buildCatalog({ ...seed, playlists: [...playlists].reverse() }), catalog);
 });
 
 test('catalog search matches normalized terms, either order of artist and title, uploader and BVID', () => {
@@ -117,6 +140,31 @@ test('refresh caches only the validated library payload and leaves player storag
   assert.deepEqual(requests, ['/api/library']);
   assert.deepEqual(storage, { [cacheKey]: seed });
   assert.deepEqual(buildCatalog(storage[cacheKey]), updated);
+});
+
+test('an old editor’s truncated video ID does not block a refresh or leave unplayable playlist entries in cache', async (t) => {
+  const storage = mockCache(t);
+  const cloud = structuredClone(seed);
+  cloud.tracks.push({ songId: 9, title: '无效视频', bvid: 'BV1' }, { songId: 10, title: '有效视频', bvid: 'av123' });
+  cloud.playlists[0].songIds.unshift('9', 10);
+  const updated = await refreshCatalog(seed, async () => Response.json(cloud));
+  assert.deepEqual(updated.tracks.map(({ songId }) => songId), [1, 2, 3, 10]);
+  assert.deepEqual(updated.playlists[0].tracks.map(({ songId }) => songId), [10, 3, 1, 2]);
+  assert.deepEqual(buildCatalog(storage[cacheKey]), updated);
+  assert.ok(!storage[cacheKey].playlists[0].songIds.includes('9'));
+});
+
+test('bad video rows cannot mask duplicate IDs, dangling playlist references or a wholly broken update', async (t) => {
+  const storage = mockCache(t, seed);
+  const bad = { songId: 1, title: '无效视频', bvid: 'BV1' };
+  for (const data of [
+    { ...seed, tracks: [bad, ...seed.tracks] },
+    { ...seed, tracks: [bad, seed.tracks[1]] },
+    { ...seed, tracks: seed.tracks.map((track) => ({ ...track, bvid: 'BV1' })) }
+  ]) {
+    await assert.rejects(refreshCatalog(seed, async () => Response.json(data)), /歌单|曲库/);
+    assert.deepEqual(storage[cacheKey], seed);
+  }
 });
 
 test('refresh uses the two legacy endpoints when the library endpoint is absent or serves HTML', async (t) => {

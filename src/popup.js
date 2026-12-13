@@ -1,9 +1,9 @@
 import { createDiscovery, splitArtists } from './core/discovery.js';
 import { icon } from './icons.js';
-import { buildCatalog, cacheKey, refreshCatalog, searchCatalog } from './core/catalog.js';
+import { artIds, buildCatalog, cacheKey, refreshCatalog } from './core/catalog.js';
+import { findSource, searchLibrary } from './core/library-search.js';
 import { createInitialState, exportLibrary, getFavoriteTracks, getPlaylistTracks, getRecentTracks,
   getSelectedTrack, hydrateState } from './core/player-state.js';
-import { createTrackFromInput } from './core/bilibili-search.js';
 import { loadState, subscribeState } from './core/storage.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -15,7 +15,6 @@ const full = new URLSearchParams(location.search).has('full');
 document.body.classList.toggle('full', full);
 const inExtension = Boolean(globalThis.chrome?.runtime?.id);
 const modes = { sequence: '顺序播放', queue: '列表循环', one: '单曲循环', shuffle: '随机播放' };
-const artIds = ['1', '2', '3', '4', 'youth-pop', 'j-pop-k-pop', 'chinese-ballads', 'cinema'];
 const pages = { home: '精选歌单', library: '精选曲库', artists: '曲库歌手', favorites: '我的收藏', recent: '最近播放', queue: '播放队列' };
 const escape = (text) => String(text ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
@@ -25,7 +24,7 @@ let opened = null;
 let state = createInitialState();
 let seed, catalog, discovery, status, current, remote, focusedTrack, noticeTimer;
 let visibleTracks = [];
-let localCount = 0;
+let searchGroups;
 let seeking = false;
 let busy = false;
 let lastVolume = 0.8;
@@ -108,14 +107,16 @@ function albumCard(list) {
   </article>`;
 }
 
+function personalCard(list) {
+  const selected = opened?.local && opened.id === list.id && !query();
+  const thumb = list.id.startsWith('catalog-playlist-') ? art(list.id.slice(17)) : cover(state.tracksById[list.trackIds[0]]);
+  return `<button data-action="openLocal" data-album="${escape(list.id)}" class="local ${selected ? 'active' : ''}">
+    ${thumb}<span>${escape(list.name)}</span><small>${list.trackIds.length}</small></button>`;
+}
+
 function personalLists() {
   return `<div class="heading"><h2>我的歌单</h2>${button('create', 'add', '新建歌单', 'subtle', '新建')}</div>
-    <div class="local-lists">${state.playlists.map((list) => {
-      const selected = opened?.local && opened.id === list.id && !query();
-      const thumb = list.id.startsWith('catalog-playlist-') ? art(list.id.slice(17)) : cover(state.tracksById[list.trackIds[0]]);
-      return `<button data-action="openLocal" data-album="${escape(list.id)}" class="local ${selected ? 'active' : ''}">
-        ${thumb}<span>${escape(list.name)}</span><small>${list.trackIds.length}</small></button>`;
-    }).join('')}</div>`;
+    <div class="local-lists">${state.playlists.map(personalCard).join('')}</div>`;
 }
 
 function selectedList() {
@@ -125,12 +126,12 @@ function selectedList() {
   return list && { ...list, tracks: getPlaylistTracks(state, list.id) };
 }
 
-function row(track, i, reason) {
+function row(track, i, reason, position) {
   const active = track.id === state.selectedTrackId;
   const favorite = state.favoriteIds.includes(track.id);
   return `<div class="song ${active ? 'selected' : ''}" data-index="${i}">
     <div class="song-main">
-      <span class="index">${active && state.isPlaying ? icon('volume') : String(i + 1).padStart(2, '0')}</span>
+      <span class="index">${active && state.isPlaying ? icon('volume') : String(position).padStart(2, '0')}</span>
       ${cover(track)}
       ${trackText(track)}
     </div>
@@ -147,7 +148,7 @@ function row(track, i, reason) {
 function rows(tracks, reasons = []) {
   const start = visibleTracks.length;
   visibleTracks.push(...tracks);
-  return tracks.map((track, index) => row(track, start + index, reasons[index])).join('');
+  return tracks.map((track, index) => row(track, start + index, reasons[index], index + 1)).join('');
 }
 
 function artistLink(name, body, cls = '') {
@@ -240,41 +241,51 @@ function listing(tracks, title, list) {
       : ({ recent: '播放过的歌曲会出现在这里', favorites: '点歌曲旁的爱心，收藏喜欢的歌', queue: '还没有加入队列的歌曲' })[page]));
 }
 
+function searchSection(group, title, action) {
+  const tracks = searchGroups[group];
+  if (!tracks.length) return '';
+  const control = action || button('playAll', 'play', '播放「' + title + '」中的全部歌曲', 'primary', '播放全部');
+  return `<section data-search-group="${group}">${heading(title, tracks.length, control)}${rows(tracks)}</section>`;
+}
+
+function matchingPlaylists(lists, personal) {
+  if (!lists.length) return '';
+  const card = personal ? personalCard : albumCard;
+  return `<section class="${personal ? 'matched-playlists' : 'matched-featured'}">
+    <div class="heading"><h2>${personal ? '我的歌单' : '精选歌单'}</h2><small>${lists.length} 张</small></div>
+    <div class="${personal ? 'local-lists' : 'grid'}">${lists.map(card).join('')}</div></section>`;
+}
+
 function searchResults() {
-  const results = searchCatalog(catalog.tracks.map(edited), query());
-  const artist = discovery.getArtist(query());
-  if (artist) {
-    const ids = new Set(results.map((track) => track.id));
-    results.push(...artist.tracks.filter((track) => !ids.has(track.id)));
-  }
+  const term = query();
+  const artist = discovery.getArtist(term);
   const result = online();
-  const direct = matchingSource(query());
-  if (direct && !results.some((item) => item.id === direct.id)) results.unshift(direct);
-  localCount = results.length;
-  const ids = new Set(results.filter((item) => !item.startTime && !item.endTime).map((item) => item.bvid));
-  const extra = result?.tracks?.filter((track) => !ids.has(track.id)).map(edited) || [];
+  searchGroups = searchLibrary({
+    tracks: catalog.tracks.map(edited), featured: catalog.playlists, state, term, artist,
+    online: result?.tracks?.map(edited)
+  });
   const more = button('web', 'link', '前往 B 站搜索', 'subtle', '站内搜索');
   const artists = artist ? [artist] : page === 'artists'
-    ? discovery.artists.filter(({ name }) => name.toLowerCase().includes(query().toLowerCase())).slice(0, 6) : [];
-  const matches = artists.length ? artistCards(artists) : '';
-  const local = matches + heading('曲库匹配', results.length, results.length ? button('playAll', 'play', '播放匹配歌曲', 'primary', '播放全部') : '') + rows(results);
+    ? discovery.artists.filter(({ name }) => name.toLowerCase().includes(term.toLowerCase())).slice(0, 6) : [];
+  const local = (artists.length ? artistCards(artists) : '')
+    + matchingPlaylists(searchGroups.featured, false) + matchingPlaylists(searchGroups.playlists, true)
+    + searchSection('catalog', '曲库匹配') + searchSection('personal', '我的音乐');
   if (result?.pending) return local + '<p class="hint">正在搜索哔哩哔哩…</p>';
   if (result?.error) return local + `<div class="hint">${escape(result.error)} ${more}</div>`;
-  if (!result) return local + (!results.length ? empty('曲库暂未收录，试试在 B 站搜索', 'online', '搜 B 站') : '');
-  if (!extra.length) return local + `<div class="hint">B 站没有更多匹配结果 ${more}</div>`;
-  return local + heading('哔哩哔哩', extra.length, more) + rows(extra);
+  if (!result) return local || empty('本地没有找到，试试在 B 站搜索', 'online', '搜 B 站');
+  if (!searchGroups.online.length) return local + `<div class="hint">B 站没有更多匹配结果 ${more}</div>`;
+  return local + searchSection('online', '哔哩哔哩', more);
 }
 
 function matchingSource(term) {
-  let direct;
-  try { direct = createTrackFromInput(term); } catch { return null; }
-  const item = direct && catalog.tracks.find((track) => track.bvid === direct.id && !track.startTime && !track.endTime);
+  const item = findSource(catalog.tracks, term);
   return item ? edited(item) : null;
 }
 
 function render() {
   if (!catalog) return;
   visibleTracks = [];
+  searchGroups = null;
   discovery ??= createDiscovery(catalog.tracks.map(edited), catalog.playlists);
   const list = selectedList();
   if (!list && !opened?.kind) opened = null;
@@ -446,6 +457,8 @@ async function act(target) {
   const id = target.closest('[data-album]')?.dataset.album;
   const list = selectedList();
   const row = target.closest('[data-index]');
+  const group = target.closest('[data-search-group]')?.dataset.searchGroup;
+  const tracks = group ? searchGroups[group] : visibleTracks;
   if (row) focusedTrack = visibleTracks[Number(row.dataset.index)];
   const track = focusedTrack;
   switch (action) {
@@ -473,15 +486,13 @@ async function act(target) {
       if (!confirm('确定清空' + pages[page] + '？' + (page === 'queue' ? '播放会停止。' : ''))) return;
       if (page === 'queue') return send('CLEAR_QUEUE');
       return update(page === 'recent' ? 'clearRecentTracks' : 'clearFavoriteTracks');
-    case 'playAll': return play(query() ? visibleTracks.slice(0, localCount) : visibleTracks);
+    case 'playAll': return play(tracks);
     case 'play':
-      if (query()) return play(Number(row.dataset.index) < localCount
-        ? visibleTracks.slice(0, localCount) : visibleTracks.slice(localCount), track.id);
-      if (page === 'queue') {
+      if (!group && page === 'queue') {
         if (track.id === state.selectedTrackId) return togglePlayback();
         return send('PLAY_TRACK', { track });
       }
-      return play(visibleTracks, track.id);
+      return play(tracks, track.id);
     case 'favorite': return update('favoriteTrack', track);
     case 'more': return showMenu(track);
     case 'editCurrent': return editSong(focusedTrack = current);
@@ -697,7 +708,13 @@ async function init() {
   window.addEventListener('popstate', restorePage);
   restorePage();
   if (!inExtension) return;
-  subscribeState((next) => {
+  if (state.error && !state.isPlaying) notify(state.error, 5000);
+  subscribeState((next, positionOnly) => {
+    // Checkpoints must not rebuild the song list under a keyboard user or an open menu.
+    if (positionOnly && next.playbackId === state.playbackId && next.selectedTrackId === state.selectedTrackId) {
+      state.playbackPosition = next.playbackPosition;
+      return;
+    }
     const newError = next.error && next.error !== state.error;
     state = hydrateState(next);
     discovery = null;

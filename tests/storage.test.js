@@ -129,3 +129,17 @@ test('normalizes subscribed state changes with fallback defaults', () => {
   unsubscribe();
   delete globalThis.chrome;
 });
+
+test('progress notifications cannot hide a simultaneous library or playback update', (t) => {
+  let receive;
+  globalThis.chrome = { storage: { onChanged: { addListener(listener) { receive = listener; } } } };
+  t.after(() => { delete globalThis.chrome; });
+  const updates = [];
+  subscribeState((value, positionOnly) => updates.push([value.playbackPosition, positionOnly]));
+  const oldValue = { playbackId: 'abc', favoriteIds: [], playbackPosition: 5 };
+  for (const patch of [{}, { favoriteIds: ['av123'] }, { playbackId: 'def' }]) {
+    const newValue = { ...oldValue, playbackPosition: 15, ...patch };
+    receive({ gingerPlayerState: { oldValue, newValue } }, 'local');
+  }
+  assert.deepEqual(updates, [[15, true], [15, false], [15, false]]);
+});

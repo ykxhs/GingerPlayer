@@ -31,6 +31,7 @@ $files = @(
     'src/core/bilibili-search.js'
     'src/core/catalog.js'
     'src/core/discovery.js'
+    'src/core/library-search.js'
     'src/core/player-state.js'
     'src/core/storage.js'
     'src/data/catalog.json'

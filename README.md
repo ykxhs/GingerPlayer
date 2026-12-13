@@ -5,7 +5,7 @@
 <p align="center">在 Chrome 里听 B 站的歌。关掉弹窗，音乐继续。</p>
 
 <p align="center">
-  <a href="https://github.com/ykxhs/GingerPlayer/raw/refs/heads/main/downloads/GingerPlayer.zip"><strong>下载播放器 v0.4.0 · ZIP</strong></a>　·　
+  <a href="https://github.com/ykxhs/GingerPlayer/raw/refs/heads/main/downloads/GingerPlayer.zip"><strong>下载播放器 v0.4.1 · ZIP</strong></a>　·　
   <a href="https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/">在线选歌</a>　·　
   <a href="docs/catalog.md">曲目表</a>　·　
   <a href="https://github.com/ykxhs/GingerPlayer/issues/new/choose">推荐歌曲或反馈问题</a>
@@ -28,7 +28,7 @@
 
 **挑一张歌单。** 喜欢一起唱的歌，可以从[华语 KTV 经典](docs/catalog.md#playlist-1)开始。晚上想放慢节奏，试试[华语 R&B · 入夜](docs/catalog.md#playlist-2)。直接点封面可以查看曲目和播放顺序。
 
-**搜一首歌。** 输入「梁静茹」或「可惜不是你」，曲库会立即给出匹配结果。想找其他版本，再点「搜 B 站」。按回车也会提交搜索。支持粘贴 BV 号、av 号和完整视频链接。
+**搜歌曲和歌单。** 输入歌名、歌手或歌单名，就能找到精选曲库、收藏和个人歌单里的内容。「播放全部」只播放所在分组。想找其他版本，再点「搜 B 站」或按回车。支持粘贴 BV 号、av 号和完整视频链接。
 
 **跟着歌手听。** 点「歌手」或歌曲旁的歌手名，查看收录作品、相关歌单和合作歌手。比如《新窝》可以从 [S.H.E](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?artist=S.H.E) 和[飞轮海](https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/?artist=飞轮海)的主页找到。
 
@@ -73,6 +73,8 @@
 | 上一首 / 下一首 | `Alt + Shift + ←` / `Alt + Shift + →` |
 
 快捷键冲突时，可在 `chrome://extensions/shortcuts` 更改。也可以用浏览器的媒体控件切歌。
+
+**接着上次的位置听。** 播放时每隔约 10 秒在本机记录一次进度，拖动或暂停时也会记录。重开浏览器后点播放即可继续。自动切歌遇到无法播放的音源时，播放器会尝试后面的歌曲，最多连续尝试 3 首。单曲循环和手动点歌不会自动跳到别的歌。
 
 ## 更新和备份
 

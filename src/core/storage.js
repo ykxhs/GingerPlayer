@@ -34,7 +34,11 @@ export function subscribeState(callback, fallbackState = null) {
   const listener = (changesByKey, areaName) => {
     if (areaName !== 'local') return;
     const change = changesByKey[STORAGE_KEY];
-    if (change?.newValue) callback(normalizeStoredState(change.newValue, fallbackState));
+    if (!change?.newValue) return;
+    const { oldValue, newValue } = change;
+    const positionOnly = Boolean(oldValue && oldValue.playbackPosition !== newValue.playbackPosition &&
+      JSON.stringify({ ...oldValue, playbackPosition: newValue.playbackPosition }) === JSON.stringify(newValue));
+    callback(normalizeStoredState(newValue, fallbackState), positionOnly);
   };
 
   changes.addListener(listener);

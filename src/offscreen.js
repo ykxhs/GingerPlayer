@@ -5,6 +5,7 @@ let playbackId = null;
 let startTime = 0;
 let endTime = 0;
 let endedSent = false;
+let lastCheckpoint = 0;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'offscreen') return false;
@@ -21,6 +22,13 @@ audio.addEventListener('ended', () => {
 });
 audio.addEventListener('timeupdate', () => {
   if (!audio.paused && endTime > startTime && audio.currentTime >= endTime - 0.1) finishTrack();
+  const currentTime = audio.currentTime - startTime;
+  if (track && !audio.paused && !endedSent && !audio.ended && !audio.seeking && currentTime >= lastCheckpoint + 10) {
+    lastCheckpoint = currentTime;
+    chrome.runtime.sendMessage({
+      target: 'background', type: 'OFFSCREEN_PLAYBACK_PROGRESS', trackId: track.id, playbackId, currentTime
+    }).catch(() => {});
+  }
   updateMediaPosition();
 });
 audio.addEventListener('error', () => {
@@ -36,6 +44,7 @@ audio.addEventListener('error', () => {
 
 async function handleMessage(message) {
   if (message.action === 'play') return playAudio(message);
+  if (message.playbackId && message.playbackId !== playbackId) return status();
   if (message.action === 'stop') return stopAudio();
   if (message.action === 'pause') {
     audio.pause();
@@ -48,6 +57,7 @@ async function handleMessage(message) {
   }
   if (message.action === 'seekTo') {
     await seekTo(message.currentTime);
+    lastCheckpoint = status().currentTime;
     return status();
   }
   if (message.action === 'setVolume') {
@@ -66,13 +76,14 @@ async function handleMessage(message) {
 }
 
 async function playWithTimeout() {
+  const id = playbackId;
   let timer;
   try {
     await Promise.race([audio.play(), new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error('连接音频超时，请重试')), 12000);
     })]);
   } catch (error) {
-    audio.pause();
+    if (id === playbackId) audio.pause();
     throw error;
   } finally {
     clearTimeout(timer);
@@ -85,6 +96,7 @@ async function playAudio(message) {
   track = message.track || null;
   playbackId = message.playbackId;
   startTime = validTime(track?.startTime);
+  lastCheckpoint = validTime(message.currentTime);
   endTime = 0;
   endedSent = false;
   setVolume(message.volume);
@@ -94,15 +106,17 @@ async function playAudio(message) {
     audio.src = audioUrl;
     audio.load();
     await waitForMetadata();
+    if (playbackId !== message.playbackId) return status();
     const duration = validTime(audio.duration) || validTime(message.source.duration);
     if (duration && startTime >= duration) throw new Error('片段开始时间超出音频时长');
     const requestedEnd = validTime(track?.endTime);
     if (requestedEnd > startTime) endTime = Math.min(requestedEnd, duration || requestedEnd);
     if (startTime || message.currentTime) await seekTo(message.currentTime);
+    if (playbackId !== message.playbackId) return status();
     await playWithTimeout();
     return status();
   } catch (error) {
-    stopAudio();
+    if (playbackId === message.playbackId) stopAudio();
     throw error;
   }
 }

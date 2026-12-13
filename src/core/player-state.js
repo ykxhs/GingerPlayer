@@ -131,7 +131,11 @@ export function normalizeTrack(raw = {}) {
   const endTime = normalizeSegmentTime(raw.endTime);
   const hasSegment = Number.isFinite(startTime) || Number.isFinite(endTime);
   const segmentDuration = Number.isFinite(startTime) && Number.isFinite(endTime) && endTime > startTime ? endTime - startTime : null;
-  const duration = segmentDuration ? normalizeDuration(segmentDuration) : normalizeDuration(raw.duration || raw.length || '');
+  // API durations are seconds for the full video. Stored clock strings already describe the clip.
+  const videoDuration = raw.duration || raw.length || '';
+  const remaining = startTime && Number(videoDuration) > startTime
+    ? Number(videoDuration) - startTime : videoDuration;
+  const duration = normalizeDuration(segmentDuration || remaining);
   const page = getVideoPage(raw.url);
   const id = normalizeTrackId(raw, sourceId, page, startTime, endTime);
   const url = sourceId ? 'https://www.bilibili.com/video/' + sourceId + (page > 1 ? '?p=' + page : '') : '';
@@ -599,7 +603,7 @@ function readBackupTrack(raw) {
     requireBackup(typeof raw[key] === 'string' && raw[key].length <= 2048);
   }
   requireBackup(raw.title.trim() && (!raw.cover || COVER_URL.test(raw.cover)));
-  requireBackup(!raw.duration || /^\d{1,6}:[0-5]\d(?::[0-5]\d)?$/.test(raw.duration));
+  requireBackup(!raw.duration || CLOCK_DURATION.test(raw.duration));
   requireBackup(raw.metadataEdited === undefined || typeof raw.metadataEdited === 'boolean');
   for (const time of [raw.startTime, raw.endTime]) {
     requireBackup(time === undefined || (Number.isSafeInteger(time) && time >= 0));
@@ -758,15 +762,19 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+const CLOCK_DURATION = /^\d{1,6}:[0-5]?\d(?::[0-5]?\d)?$/;
+
 function normalizeDuration(value) {
   const numeric = Number(value);
   if (Number.isFinite(numeric) && String(value).trim() !== '') {
     const seconds = Math.max(0, Math.floor(numeric));
     const minutes = Math.floor(seconds / 60);
+    if (minutes > 999999) return '';
     const remaining = seconds % 60;
     return `${String(minutes).padStart(2, '0')}:${String(remaining).padStart(2, '0')}`;
   }
-  return String(value || '').trim();
+  const clock = String(value || '').trim();
+  return CLOCK_DURATION.test(clock) ? clock.split(':').map((part) => part.padStart(2, '0')).join(':') : '';
 }
 function normalizeCover(value) {
   const url = String(value || '').trim();

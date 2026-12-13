@@ -732,3 +732,24 @@ test('hydrates persisted state by normalizing track collections', () => {
   assert.equal(hydrated.selectedTrackId, 'BV1xx411c7mD');
   assert.equal(hydrated.isPlaying, false);
 });
+
+test('short Bilibili clocks survive backup and older backups with a single-digit second can be restored', () => {
+  const song = { id: 'av123', title: '短歌', duration: '3:5' };
+  const backup = exportLibrary(toggleFavorite(addToQueue(createInitialState(), song), song.id));
+  assert.equal(backup.tracks[0].duration, '03:05');
+  for (const value of ['03:05', '3:5', '1:2:3']) {
+    backup.tracks[0].duration = value;
+    const restored = mergeLibrary(createInitialState(), backup);
+    assert.equal(restored.tracksById.av123.duration, value === '1:2:3' ? '01:02:03' : '03:05');
+  }
+  backup.tracks[0].duration = '3:75';
+  assert.throws(() => mergeLibrary(createInitialState(), backup), /备份/);
+  assert.equal(normalizeTrack({ ...song, duration: '无时长' }).duration, '');
+});
+
+test('open-ended clips count only the remaining interval and remain stable after normalization', () => {
+  const clip = normalizeTrack({ id: 'av123', title: '片段', duration: 163, startTime: 75 });
+  assert.equal(clip.duration, '01:28');
+  assert.equal(normalizeTrack(clip).duration, '01:28');
+  assert.equal(hydrateState(addToQueue(createInitialState(), clip)).queue[0].duration, '01:28');
+});

@@ -2,12 +2,23 @@ import { normalizeTrack } from './player-state.js';
 
 const origin = 'https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev';
 export const cacheKey = 'gingerCatalog-v3';
+// This order also selects each playlist's tile in the shared cover sheet.
+export const artIds = Object.freeze(['1', '2', '3', '4', 'youth-pop', 'j-pop-k-pop', 'chinese-ballads', 'cinema']);
+const playlistOrder = new Map(artIds.map((id, index) => [id, index]));
+const playlistIdCollator = new Intl.Collator('en', { numeric: true });
+const videoId = /^(?:BV[\da-z]{10}|av\d+)$/i;
+
+function comparePlaylists(a, b) {
+  const left = playlistOrder.get(a.id) ?? artIds.length;
+  const right = playlistOrder.get(b.id) ?? artIds.length;
+  return left - right || playlistIdCollator.compare(a.id, b.id) || a.id.localeCompare(b.id, 'en');
+}
 
 export function buildCatalog(data) {
   const songs = new Map();
   for (const raw of data.tracks) {
     const id = Number(raw.songId);
-    if (!Number.isSafeInteger(id) || id <= 0 || !/^(?:BV[\da-z]{10}|av\d+)$/i.test(raw.bvid) ||
+    if (!Number.isSafeInteger(id) || id <= 0 || !videoId.test(raw.bvid) ||
         songs.has(id) || !raw.title?.trim()) throw new Error('曲库数据不完整');
     const track = normalizeTrack({ ...raw, trackId: 'catalog-song-' + id });
     songs.set(id, { ...track, songId: id });
@@ -19,7 +30,28 @@ export function buildCatalog(data) {
       playlists.some((list) => !list.id || list.tracks.includes(undefined))) {
     throw new Error('歌单与曲库不匹配');
   }
-  return { tracks: [...songs.values()], playlists };
+  // D1 returns recent edits first. Keep the library stable without changing a playlist's own sequence.
+  const tracks = [...songs.values()].sort((a, b) => a.songId - b.songId);
+  return { tracks, playlists: playlists.sort(comparePlaylists) };
+}
+
+// Earlier cloud editors accepted truncated video IDs. Drop only those known bad rows and their
+// memberships. Ambiguous song IDs or unrelated dangling references must still reject the update.
+function playableRecords(data) {
+  const skipped = new Set();
+  const tracks = data.tracks.filter((track) => {
+    if (videoId.test(track.bvid)) return true;
+    const id = Number(track.songId);
+    if (!Number.isSafeInteger(id) || id <= 0 || skipped.has(id)) throw new Error('曲库数据不完整');
+    skipped.add(id);
+    return false;
+  });
+  if (!skipped.size) return data;
+  if (tracks.some((track) => skipped.has(Number(track.songId)))) throw new Error('曲库数据不完整');
+  const playlists = data.playlists.map((list) => ({
+    ...list, songIds: list.songIds.filter((id) => !skipped.has(Number(id)))
+  }));
+  return { tracks, playlists };
 }
 
 // Existing installations can still use the two original Worker endpoints.
@@ -52,7 +84,8 @@ export async function refreshCatalog(seed, request = fetch) {
     if (!response.ok) throw new Error('曲库服务暂不可用');
     return response.json();
   };
-  const data = await get('library') || fromLegacyApi(seed, ...await Promise.all([get('catalog'), get('playlists')]));
+  const response = await get('library') || fromLegacyApi(seed, ...await Promise.all([get('catalog'), get('playlists')]));
+  const data = playableRecords(response);
   const catalog = buildCatalog(data);
   try {
     await globalThis.chrome?.storage?.local.set({ [cacheKey]: data });

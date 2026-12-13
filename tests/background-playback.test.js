@@ -166,25 +166,202 @@ test('batch queueing and playing next keep the existing playback and report only
   assert.equal(next.status.trackId, 'catalog-song-11');
 });
 
-async function openPlayer(t, initialState) {
+const songs = ['BV1First', 'BV1Second', 'BV1Third', 'BV1Fourth', 'BV1Fifth'].map((id) => ({ id, title: id }));
+
+async function end(player) {
+  const { playbackId, selectedTrackId: trackId } = player.state();
+  player.finish();
+  return player.request({ type: 'OFFSCREEN_TRACK_ENDED', playbackId, trackId });
+}
+
+test('automatic transition skips a missing source and a failed stream, without writing intermediate attempts', async (t) => {
+  const player = await openPlayer(t, createInitialState(), {
+    lookup(id) { if (id === 'BV1Second') return Response.json({ code: -404, message: '已下架' }); },
+    play(track) { if (track.id === 'BV1Third') throw new Error('音频加载失败'); }
+  });
+  const first = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  assert.equal(first.ok, true);
+  const writes = player.writes();
+  await end(player);
+  assert.equal(player.writes(), writes + 1);
+  assert.deepEqual(player.state().recentTrackIds, ['BV1Fourth', 'BV1First']);
+  assert.deepEqual(player.state().queue.map((item) => item.id), songs.map((item) => item.id));
+  assert.equal(player.state().selectedTrackId, 'BV1Fourth');
+  assert.equal(player.state().isPlaying, true);
+  assert.match(player.state().error, /已跳过 2 首/);
+  const old = first.status;
+  await player.request({ type: 'OFFSCREEN_TRACK_ENDED', ...old });
+  await player.request({ type: 'OFFSCREEN_PLAYBACK_ERROR', ...old });
+  assert.equal(player.state().selectedTrackId, 'BV1Fourth');
+  assert.equal(player.writes(), writes + 1);
+});
+
+test('an explicit request for an unavailable song leaves existing playback untouched', async (t) => {
+  const player = await openPlayer(t, createInitialState(), {
+    lookup(id) { if (id === 'BV1Second') throw new Error('offline'); }
+  });
+  const first = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  const requested = await player.request({ type: 'PLAYER_COMMAND', command: 'next-track' });
+  assert.equal(requested.ok, false);
+  assert.deepEqual(player.lookups, ['BV1First', 'BV1Second']);
+  assert.equal(player.state().playbackId, first.status.playbackId);
+  assert.equal(player.state().isPlaying, true);
+});
+
+test('bounded automatic failure respects sequence, single repeat, queue repeat and shuffle', async (t) => {
+  for (const [playMode, count, expected] of [
+    ['sequence', 2, ['BV1Second']],
+    ['one', 3, ['BV1First']],
+    ['queue', 2, ['BV1Second', 'BV1First']],
+    ['shuffle', 2, ['BV1Second', 'BV1First']],
+    ['queue', 5, ['BV1Second', 'BV1Third', 'BV1Fourth']]
+  ]) {
+    await t.test(playMode + ' ' + count, async (t) => {
+      let fail = false;
+      const player = await openPlayer(t, { ...createInitialState(), playMode }, {
+        lookup() { if (fail) throw new Error('offline'); }
+      });
+      await player.request({ type: 'PLAY_COLLECTION', tracks: songs.slice(0, count) });
+      fail = true;
+      await end(player);
+      assert.equal(player.state().isPlaying, false);
+      assert.equal(player.state().playbackId, null);
+      assert.equal(player.state().playbackPosition, 0);
+      assert.match(player.state().error, /自动播放已暂停/);
+      assert.deepEqual(player.lookups.slice(1), expected);
+      await player.request({ type: 'GET_PLAYBACK_STATUS' });
+      assert.deepEqual(player.lookups.slice(1), expected);
+      fail = false;
+      const retry = await player.request({ type: 'PLAYER_COMMAND', command: 'toggle-playback' });
+      assert.equal(retry.status.trackId, expected.at(-1));
+    });
+  }
+});
+
+test('pause cancels a pending automatic source lookup before another song is attempted', { timeout: 2000 }, async (t) => {
+  const loading = Promise.withResolvers();
+  const player = await openPlayer(t, createInitialState(), {
+    lookup(id, signal) {
+      if (id !== 'BV1Second') return;
+      loading.resolve(signal);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+  });
+  await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  const pending = end(player);
+  const signal = await loading.promise;
+  const pause = await player.request({ type: 'PLAYER_COMMAND', command: 'toggle-playback' });
+  await pending;
+  assert.equal(pause.ok, true);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(player.lookups, ['BV1First', 'BV1Second']);
+  assert.equal(player.state().isPlaying, false);
+  assert.equal(player.state().error, '');
+});
+
+test('manual next cancels a stalled automatic media load and starts the next song once', { timeout: 2000 }, async (t) => {
+  const loading = Promise.withResolvers();
+  const player = await openPlayer(t, createInitialState(), {
+    play(track) {
+      if (track.id !== 'BV1Second') return;
+      loading.resolve();
+      return new Promise(() => {});
+    }
+  });
+  await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  const pending = end(player);
+  await loading.promise;
+  const next = await player.request({ type: 'PLAYER_COMMAND', command: 'next-track' });
+  await pending;
+  assert.equal(next.status.trackId, 'BV1Third');
+  assert.deepEqual(player.lookups, ['BV1First', 'BV1Second', 'BV1Third']);
+  const plays = player.messages.filter((message) => message.action === 'play');
+  assert.equal(player.messages.find((message) => message.action === 'stop').playbackId, plays[1].playbackId);
+});
+
+test('progress checkpoints survive document loss and ignore duplicate, paused and stale reports', async (t) => {
+  const player = await openPlayer(t, createInitialState());
+  const played = await player.request({ type: 'PLAY_COLLECTION', cloudPlaylist, startTrackId: 'catalog-song-11' });
+  const { playbackId, trackId } = played.status;
+  const progress = (currentTime, id = playbackId) => player.request({
+    type: 'OFFSCREEN_PLAYBACK_PROGRESS', playbackId: id, trackId, currentTime
+  });
+  const writes = player.writes();
+  player.setTime(4);
+  await progress(4);
+  await player.request({ type: 'GET_PLAYBACK_STATUS' });
+  assert.equal(player.writes(), writes);
+  player.setTime(12);
+  await progress(12, 'stale');
+  assert.equal(player.writes(), writes);
+  await progress(12);
+  await progress(12);
+  await player.request({ type: 'GET_PLAYBACK_STATUS' });
+  assert.equal(player.writes(), writes + 1);
+  assert.equal(player.state().playbackPosition, 12);
+  await player.request({ type: 'SEEK_PLAYBACK', playbackId, currentTime: 3 });
+  await progress(23);
+  assert.equal(player.state().playbackPosition, 3);
+  player.setTime(15);
+  await player.request({ type: 'GET_PLAYBACK_STATUS' });
+  assert.equal(player.state().playbackPosition, 15);
+  player.closeDocument();
+  await player.request({ type: 'GET_PLAYBACK_STATUS' });
+  const resumed = await player.request({ type: 'PLAYER_COMMAND', command: 'toggle-playback' });
+  assert.equal(resumed.status.currentTime, 15);
+  assert.notEqual(resumed.status.playbackId, playbackId);
+  player.setTime(29);
+  await progress(29);
+  assert.equal(player.state().playbackPosition, 15);
+  await player.request({ type: 'PLAYER_COMMAND', command: 'pause' });
+  await progress(49, resumed.status.playbackId);
+  assert.equal(player.state().playbackPosition, 29);
+});
+
+test('storage failures after play and resume roll back only the matching audio without refetching', async (t) => {
+  const player = await openPlayer(t, createInitialState());
+  player.failWrites(true);
+  const first = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  assert.equal(first.ok, false);
+  assert.match(first.error, /存储写入失败/);
+  assert.deepEqual(player.messages.map((m) => m.action), ['play', 'stop']);
+  assert.equal(player.messages[1].playbackId, player.messages[0].playbackId);
+  assert.equal(player.state().selectedTrackId, null);
+  player.failWrites(false);
+  const started = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  await player.request({ type: 'PLAYER_COMMAND', command: 'pause' });
+  player.failWrites(true);
+  const resumed = await player.request({ type: 'PLAYER_COMMAND', command: 'play' });
+  assert.equal(resumed.ok, false);
+  assert.equal(player.messages.at(-1).action, 'pause');
+  assert.equal(player.messages.at(-1).playbackId, started.status.playbackId);
+  assert.equal(player.lookups.length, 2);
+});
+
+async function openPlayer(t, initialState, options = {}) {
   const storageKey = 'gingerPlayerState';
   const messages = [];
   let state = structuredClone(initialState);
   let listener;
   let offscreen = false;
   let status = null;
+  let writes = 0;
+  let failWrites = false;
+  const lookups = [];
 
   const originalChrome = globalThis.chrome;
   t.after(() => {
     if (originalChrome) globalThis.chrome = originalChrome;
     else delete globalThis.chrome;
   });
-  t.mock.method(globalThis, 'fetch', async (url) => Response.json({
-    code: 0,
-    data: url.pathname.endsWith('/view')
-      ? { cid: 1, title: '视频标题', duration: 240 }
-      : { dash: { audio: [{ baseUrl: 'https://example.com/audio.m4a' }] } }
-  }));
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    if (url.pathname.endsWith('/view')) {
+      const id = url.searchParams.get('bvid');
+      lookups.push(id);
+      return options.lookup?.(id, signal) ?? Response.json({ code: 0, data: { cid: 1, title: '视频标题', duration: 240 } });
+    }
+    return Response.json({ code: 0, data: { dash: { audio: [{ baseUrl: 'https://example.com/audio.m4a' }] } } });
+  });
   globalThis.chrome = {
     runtime: {
       onMessage: { addListener(fn) { listener = fn; } },
@@ -194,6 +371,7 @@ async function openPlayer(t, initialState) {
         messages.push(structuredClone(message));
         switch (message.action) {
           case 'play':
+            await options.play?.(message.track);
             status = { ok: true, trackId: message.track.id, playbackId: message.playbackId, paused: false, currentTime: message.currentTime };
             break;
           case 'pause':
@@ -219,13 +397,21 @@ async function openPlayer(t, initialState) {
     storage: {
       local: {
         async get() { return { [storageKey]: structuredClone(state) }; },
-        async set(value) { state = structuredClone(value[storageKey]); }
+        async set(value) {
+          if (failWrites) throw new Error('quota');
+          writes++;
+          state = structuredClone(value[storageKey]);
+        }
       }
     }
   };
   await import(`../src/background.js?test=${encodeURIComponent(t.name)}`);
   return {
     messages,
+    lookups,
+    writes: () => writes,
+    failWrites(value) { failWrites = value; },
+    setTime(value) { status.currentTime = value; },
     request: (message) => new Promise((resolve) => listener(message, {}, resolve)),
     state: () => state,
     documentExists: () => offscreen,

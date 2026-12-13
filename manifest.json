@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "GingerPlayer",
   "description": "从精选曲库、歌手主页和主题歌单发现相似歌曲，支持哔哩哔哩后台播放、收藏与自建歌单。",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "action": {
     "default_title": "GingerPlayer",
     "default_popup": "popup.html",

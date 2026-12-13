@@ -60,7 +60,7 @@ main { overflow: auto; min-width: 0; outline: none !important; }
 .heading h2 { font-size: 15px; }
 .heading small { white-space: nowrap; flex-shrink: 0; }
 .heading > button:first-of-type { margin-left: auto; }
-.inline-personal, .song + .heading { margin-top: 12px; }
+.inline-personal, #content > * + :is([data-search-group], .matched-playlists, .matched-featured) { margin-top: 12px; }
 .subtle { font-size: 12px; font-weight: 500; color: #626572; padding: 0 5px; }
 .primary, .soft { font-weight: 600; padding: 0 11px; border-radius: 20px; font-size: 12px; white-space: nowrap; }
 .primary, #toggle { background: var(--pink); color: white; }
@@ -127,7 +127,7 @@ body:not(.full) #content { padding-bottom: 5px; }
 .reason { color: #9b4c66; font-size: 12px; overflow-wrap: anywhere; }
 .back { margin: 0 0 6px -4px; }
 .artist-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; }
-.artist-grid + .heading { margin-top: 12px; }
+.matched-playlists .local { background-color: var(--smoke); }
 .artist-card { text-align: left; justify-content: flex-start; gap: 10px; min-width: 0; padding: 7px 4px; }
 .record {
   --disc: hsl(var(--hue) 42% 40%);
