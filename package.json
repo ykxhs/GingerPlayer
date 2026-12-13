@@ -1,6 +1,6 @@
 {
   "name": "ginger-player",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "支持哔哩哔哩音频后台播放的 Chrome 音乐播放器扩展。",
   "type": "module",
   "scripts": {

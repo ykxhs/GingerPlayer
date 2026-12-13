@@ -23,8 +23,10 @@ let page = 'home';
 let opened = null;
 let state = createInitialState();
 let seed, catalog, discovery, status, current, remote, focusedTrack, noticeTimer;
-let visibleTracks = [];
+let pageTracks = [];
 let searchGroups;
+let heldButton = null;
+let listNeedsRender = false;
 let seeking = false;
 let pendingPlay = null;
 let lastVolume = 0.8;
@@ -46,11 +48,19 @@ function run(task) {
 
 async function send(type, fields = {}, playRequest) {
   if (!inExtension) throw new Error('请在浏览器中安装 GingerPlayer 后使用此功能');
+  if (!chrome.runtime?.id) throw new Error('扩展已更新，请重新打开播放器');
   const result = await chrome.runtime.sendMessage({ type, ...fields });
   if (playRequest && pendingPlay !== playRequest) return;
   if (!result?.ok) throw new Error(result?.error || '播放器暂时无响应，请重试');
   if ('status' in result) {
     status = result.status;
+    // A newly opened popup may have read the old queue just before listening
+    // for storage changes. Reconcile with the worker without replaying a song.
+    if (status?.playbackId && status.playbackId !== state.playbackId) {
+      const before = state;
+      const saved = await loadState(state, { strict: true });
+      if (state === before && saved.playbackId === status?.playbackId) onPlayerState(saved);
+    }
     renderTime();
   }
   return result;
@@ -147,9 +157,8 @@ function row(track, i, reason, position) {
 }
 
 function rows(tracks, reasons = []) {
-  const start = visibleTracks.length;
-  visibleTracks.push(...tracks);
-  return tracks.map((track, index) => row(track, start + index, reasons[index], index + 1)).join('');
+  if (!searchGroups) pageTracks = tracks;
+  return tracks.map((track, index) => row(track, index, reasons[index], index + 1)).join('');
 }
 
 function artistLink(name, body, cls = '') {
@@ -285,9 +294,17 @@ function matchingSource(term) {
 
 function render() {
   if (!catalog) return;
-  visibleTracks = [];
-  searchGroups = null;
   discovery ??= createDiscovery(catalog.tracks.map(edited), catalog.playlists);
+  // Replacing a pressed button between pointerdown and click loses the click.
+  // Keep the row indices and their track lists together until activation finishes.
+  if (heldButton?.isConnected) {
+    listNeedsRender = true;
+    renderPlayer();
+    return;
+  }
+  listNeedsRender = false;
+  pageTracks = [];
+  searchGroups = null;
   const list = selectedList();
   if (!list && !opened?.kind) opened = null;
   for (const tab of document.querySelectorAll('#nav button')) {
@@ -439,23 +456,33 @@ function namePlaylist(list, track) {
 }
 
 function playCollection(tracks, startTrackId) {
-  const source = !query() && page === 'favorites' ? { favorites: true } : { tracks };
+  if (!tracks?.length) return notify('请先选择一首歌曲或歌单');
+  let source = { tracks };
+  if (!searchGroups && page === 'favorites') source = { favorites: true };
+  if (!searchGroups && opened?.local) source = { playlistId: opened.id };
   return play('PLAY_COLLECTION', { ...source, startTrackId });
 }
 
 async function play(type, fields) {
-  const request = pendingPlay = Symbol();
+  const pausing = fields.command === 'pause' || (fields.command === 'toggle-playback' && state.isPlaying);
+  const request = pendingPlay = { loading: !pausing };
   const connecting = '正在连接音频…';
   $('#toggle').setAttribute('aria-busy', 'true');
-  notify(connecting, 0);
+  renderToggle();
+  notify(pausing ? '' : connecting, 0);
   try {
-    await send(type, fields, request);
+    const result = await send(type, fields, request);
+    if (type === 'PLAY_COLLECTION' && result?.status?.playbackId === state.playbackId &&
+        state.isPlaying && !state.error && pendingPlay === request && $('#notice').textContent === connecting) {
+      notify('已切换队列 · ' + state.queue.length + ' 首', 1600);
+    }
   } catch (error) {
     if (pendingPlay === request) throw error;
   } finally {
     if (pendingPlay === request) {
       pendingPlay = null;
       $('#toggle').removeAttribute('aria-busy');
+      renderToggle();
       if ($('#notice').textContent === connecting) notify('');
     }
   }
@@ -467,8 +494,8 @@ async function act(target) {
   const list = selectedList();
   const row = target.closest('[data-index]');
   const group = target.closest('[data-search-group]')?.dataset.searchGroup;
-  const tracks = group ? searchGroups[group] : visibleTracks;
-  if (row) focusedTrack = visibleTracks[Number(row.dataset.index)];
+  const tracks = group ? searchGroups[group] : pageTracks;
+  if (row) focusedTrack = tracks[Number(row.dataset.index)];
   const track = focusedTrack;
   switch (action) {
     case 'download': return downloadBackup();
@@ -480,7 +507,7 @@ async function act(target) {
     case 'similar': return showSimilar(track);
     case 'playSeed': {
       const seed = songSeed();
-      return playCollection([seed, ...visibleTracks], seed.id);
+      return playCollection([seed, ...pageTracks], seed.id);
     }
     case 'toLibrary': return go('library');
     case 'playAlbum': return playCollection(catalog.playlists.find((item) => item.id === id).tracks.map(edited));
@@ -563,13 +590,33 @@ function renderTime() {
   $('#duration').textContent = audio?.duration ? time(audio.duration) : current?.duration || '00:00';
 }
 
+function initialTracks() {
+  if (searchGroups) {
+    const { catalog, personal, online } = searchGroups;
+    return [catalog, personal, online].find(group => group.length) || [];
+  }
+  if (!opened && (page === 'home' || page === 'artists')) return catalog.tracks.map(edited);
+  return pageTracks;
+}
+
+function renderToggle() {
+  const loading = pendingPlay?.loading;
+  setIcon('#toggle', loading || state.isPlaying ? 'pause' : 'play',
+    loading ? '取消加载' : state.isPlaying ? '暂停' : '播放');
+  $('#toggle').disabled = !loading && !current;
+}
+
 function renderPlayer() {
-  current = getSelectedTrack(state) || edited(catalog.tracks[0]);
-  $('#playing').innerHTML = cover(current) + trackText(current, true);
-  $('#playing').title = current.title + ' · ' + (current.artist || '未知歌手') + ' · 歌曲信息';
-  const liked = state.favoriteIds.includes(current.id);
+  current = getSelectedTrack(state) || initialTracks()[0];
+  const playing = $('#playing');
+  if (!playing.contains(heldButton)) {
+    playing.innerHTML = current ? cover(current) + trackText(current, true) : '<small>尚未选择歌曲</small>';
+    playing.title = current ? current.title + ' · ' + (current.artist || '未知歌手') + ' · 歌曲信息' : '';
+  }
+  $('#like').disabled = $('#discover').disabled = !current;
+  const liked = current && state.favoriteIds.includes(current.id);
   setIcon('#like', liked ? 'liked' : 'heart', liked ? '取消收藏' : '收藏', liked);
-  setIcon('#toggle', state.isPlaying ? 'pause' : 'play', state.isPlaying ? '暂停' : '播放');
+  renderToggle();
   setIcon('#mode', state.playMode === 'queue' ? 'repeat' : state.playMode, modes[state.playMode], state.playMode !== 'sequence');
   setIcon('#mute', state.volume ? 'volume' : 'mute', state.volume ? '静音' : '恢复音量');
   $('#volume').value = state.volume;
@@ -579,15 +626,15 @@ function renderPlayer() {
 }
 
 function togglePlayback() {
-  if (!state.queue.length && !pendingPlay) {
-    if (!query() && visibleTracks.length) return playCollection(visibleTracks);
-    return play('PLAY_COLLECTION', { tracks: catalog.tracks.map(edited) });
-  }
+  if (pendingPlay?.loading) return play('PLAYER_COMMAND', { command: 'pause' });
+  if (!state.queue.length) return playCollection(initialTracks());
   return play('PLAYER_COMMAND', { command: 'toggle-playback' });
 }
 
 function openBackup() {
-  showDialog('备份与恢复', `<p>备份本机的收藏、个人歌单与改过的歌曲信息，不包含音频或播放记录。</p>
+  const version = globalThis.chrome?.runtime?.getManifest?.().version || '';
+  showDialog('备份与恢复', `<small>GingerPlayer ${escape(version)}</small>
+    <p>备份本机的收藏、个人歌单与改过的歌曲信息，不包含音频或播放记录。</p>
     ${button('download', 'backup', '导出备份', 'soft', '导出备份')}
     <label>从备份合并<input type="file" accept=".json,application/json" id="restore"></label>
     <small>合并会保留本机已有的歌单和手动修改过的歌曲信息。</small>`);
@@ -614,16 +661,42 @@ async function downloadBackup() {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 
+function releaseButton() {
+  heldButton = null;
+  if (listNeedsRender) render();
+}
+
 function bindControls() {
   for (const el of document.querySelectorAll('[data-icon]')) {
     el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon));
     if (el.title) el.setAttribute('aria-label', el.title);
   }
+  const hold = event => {
+    heldButton = event.target.closest('#content button, #personal button, #playing button');
+  };
+  document.addEventListener('pointerdown', event => {
+    if (event.isPrimary && event.button === 0) hold(event);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.code === 'Space' && !event.repeat) hold(event);
+  });
+  // A release outside the button produces no click. Flush after the browser
+  // has dispatched any native click, including keyboard activation.
+  const releaseAfterClick = () => {
+    const button = heldButton;
+    if (button) setTimeout(() => { if (heldButton === button) releaseButton(); }, 0);
+  };
+  document.addEventListener('pointerup', releaseAfterClick);
+  document.addEventListener('keyup', event => { if (event.code === 'Space') releaseAfterClick(); });
+  document.addEventListener('pointercancel', releaseButton);
+  window.addEventListener('blur', releaseButton);
   document.addEventListener('click', (event) => {
     const target = event.target.closest('button');
+    heldButton = null;
     if (target?.dataset.page) go(target.dataset.page);
     if (target?.dataset.action) run(() => act(target));
     if (event.target === dialog) dialog.close();
+    if (listNeedsRender) queueMicrotask(releaseButton);
   });
   document.addEventListener('error', (event) => {
     if (event.target.tagName === 'IMG') event.target.remove();
@@ -708,6 +781,19 @@ function bindControls() {
   };
 }
 
+function onPlayerState(next, positionOnly) {
+  // Checkpoints must not rebuild the song list under a keyboard user or an open menu.
+  if (positionOnly && next.playbackId === state.playbackId && next.selectedTrackId === state.selectedTrackId) {
+    state.playbackPosition = next.playbackPosition;
+    return;
+  }
+  const newError = next.error && next.error !== state.error;
+  state = hydrateState(next);
+  discovery = null;
+  render();
+  if (newError) notify(state.error, 5000);
+}
+
 async function init() {
   const storage = globalThis.chrome?.storage;
   const [data, saved, cache] = await Promise.all([
@@ -724,18 +810,14 @@ async function init() {
   restorePage();
   if (!inExtension) return;
   if (state.error && !state.isPlaying) notify(state.error, 5000);
-  subscribeState((next, positionOnly) => {
-    // Checkpoints must not rebuild the song list under a keyboard user or an open menu.
-    if (positionOnly && next.playbackId === state.playbackId && next.selectedTrackId === state.selectedTrackId) {
-      state.playbackPosition = next.playbackPosition;
-      return;
+  subscribeState(onPlayerState);
+  // Unpacked installs can load new popup files while the old worker is still running.
+  const runningVersion = chrome.runtime.getManifest().version;
+  fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' }).then(res => res.json()).then(files => {
+    if (files.version && files.version !== runningVersion) {
+      notify('当前仍在运行 v' + runningVersion + '，请到 chrome://extensions 重新加载 GingerPlayer', 10000);
     }
-    const newError = next.error && next.error !== state.error;
-    state = hydrateState(next);
-    discovery = null;
-    render();
-    if (newError) notify(state.error, 5000);
-  });
+  }).catch(() => {});
   storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes[cacheKey]?.newValue) {
       catalog = buildCatalog(changes[cacheKey].newValue);

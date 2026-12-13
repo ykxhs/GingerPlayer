@@ -121,7 +121,7 @@ async function openPage(send, url, width, height) {
   }
 
   const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  async function pointerClick(selector) {
+  async function pointerClick(selector, whilePressed) {
     const point = await evaluate(`(() => {
       const button = document.querySelector(${JSON.stringify(selector)});
       if (!button || button.disabled) return null;
@@ -133,6 +133,7 @@ async function openPage(send, url, width, height) {
     assert.ok(point, 'Not clickable: ' + selector);
     for (const type of ['mousePressed', 'mouseReleased']) {
       await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, sessionId);
+      if (type === 'mousePressed') await whilePressed?.();
     }
   }
   const close = () => send('Target.closeTarget', { targetId });
@@ -225,6 +226,7 @@ async function verifyFastFavoriteSwitch(send, url) {
         if (chrome.runtime.sendMessage !== stub) throw new Error('Cannot isolate playback requests');
         playAll();
         await tick();
+        const loadingLabel = document.querySelector('#toggle').title;
         document.querySelector('#nav [data-page="favorites"]').click();
         await tick();
         playAll();
@@ -236,7 +238,7 @@ async function verifyFastFavoriteSwitch(send, url) {
         pending[0]?.resolve({ ok: false, error: '旧歌单连接失败' });
         await tick();
         return {
-          requests,
+          requests, loadingLabel,
           notice: document.querySelector('#notice').textContent,
           busy: document.querySelector('#toggle').getAttribute('aria-busy')
         };
@@ -246,6 +248,7 @@ async function verifyFastFavoriteSwitch(send, url) {
       }
     })()`);
     assert.deepEqual(result.requests, [false, true], 'Favorites must be sent before the previous request settles');
+    assert.equal(result.loadingLabel, '取消加载');
     assert.doesNotMatch(result.notice, /旧歌单连接失败/);
     assert.notEqual(result.busy, 'true');
     console.log('PASS switching immediately to Favorites ignores a delayed playlist error');
@@ -254,7 +257,81 @@ async function verifyFastFavoriteSwitch(send, url) {
   }
 }
 
+async function verifyArtistSwitch(send, url) {
+  const page = await openPage(send, url + '#home/list/4', 448, 600);
+  try {
+    await page.waitFor("document.querySelector('.song .play-song b')?.textContent === '流年'", 'the old queue');
+    const call = (message) => page.evaluate('chrome.runtime.sendMessage(' + JSON.stringify(message) + ')');
+    const old = await page.evaluate(`(async () => {
+      const { buildCatalog } = await import(chrome.runtime.getURL('src/core/catalog.js'));
+      const catalog = buildCatalog(await (await fetch('src/data/catalog.json')).json());
+      return catalog.playlists.find(list => list.id === '4').tracks;
+    })()`);
+    assert.ok((await call({ type: 'UPDATE_LIBRARY', action: 'addTracks', args: [old] })).ok);
+    await page.waitFor("document.querySelector('#playing b')?.textContent === '流年'", 'previous song in the footer');
+    await page.pointerClick('#nav [data-page="artists"]');
+    await page.pointerClick('.artist-card[data-artist="梁静茹"]');
+    // A player update can arrive during the physical click, before mouseup.
+    await page.evaluate(`(() => {
+      const original = chrome.runtime.sendMessage;
+      window.picks = [];
+      chrome.runtime.sendMessage = (message, ...args) => {
+        if (message.type !== 'PLAY_COLLECTION') return original.call(chrome.runtime, message, ...args);
+        window.picks.push({ titles: message.tracks?.map(t => t.title), start: message.startTrackId });
+        return Promise.resolve({ok:true});
+      };
+    })()`);
+    await page.pointerClick('.artist-hero [data-action="playAll"]', async () => {
+      assert.ok((await call({ type: 'SET_VOLUME', volume: 0 })).ok);
+      await page.waitFor("document.querySelector('#volume').value === '0'", 'a player update during pointer press');
+    });
+    assert.deepEqual(await page.evaluate('window.picks'), [{ titles: ['可惜不是你', '勇气'] }], 'artist Play All during a player update');
+    console.log('PASS artist Play All across a concurrent player update');
+    await call({ type: 'CLEAR_QUEUE' });
+    await page.waitFor("!document.querySelector('#count').textContent", 'an empty queue');
+    const checked = await page.evaluate(`(async () => {
+      const { buildCatalog } = await import(chrome.runtime.getURL('src/core/catalog.js'));
+      const { createDiscovery } = await import(chrome.runtime.getURL('src/core/discovery.js'));
+      const catalog = buildCatalog(await (await fetch('src/data/catalog.json')).json());
+      const { artists } = createDiscovery(catalog.tracks, catalog.playlists);
+      const click = async el => { el.click(); await Promise.resolve(); };
+      const visible = () => [...document.querySelectorAll('#content .song .play-song b')].map(b => b.textContent);
+      const check = (titles, start) => {
+        const pick = window.picks.pop();
+        if (!pick || pick.start !== start || JSON.stringify(titles) !== JSON.stringify(pick.titles))
+          throw new Error('Wrong playback request for ' + titles.join(', '));
+      };
+      let rows = 0;
+      for (const artist of artists) {
+        await click(document.querySelector('#nav [data-page="artists"]'));
+        await click([...document.querySelectorAll('.artist-card')].find(el => el.dataset.artist === artist.name));
+        const titles = artist.tracks.map(t => t.title);
+        if (JSON.stringify(titles) !== JSON.stringify(visible()) ||
+            document.querySelector('#playing b').textContent !== titles[0]) throw new Error('Wrong preview for ' + artist.name);
+        await click(document.querySelector('.artist-hero [data-action="playAll"]'));
+        check(titles);
+        for (const [index, button] of document.querySelectorAll('.song .play-song').entries()) {
+          await click(button);
+          check(titles, artist.tracks[index].id);
+          rows++;
+        }
+      }
+      const search = document.querySelector('#search');
+      search.value = '梁静茹';
+      search.dispatchEvent(new Event('input'));
+      await click(document.querySelector('#toggle'));
+      check(['可惜不是你', '勇气']);
+      return { artists: artists.length, rows };
+    })()`);
+    console.log('PASS ' + checked.artists + ' artist queues, ' + checked.rows + ' artist picks and empty-queue search playback');
+  } finally {
+    await page.evaluate("chrome.runtime.sendMessage({type:'CLEAR_QUEUE'})");
+    await page.close();
+  }
+}
+
 async function verifyPopup(send, url, screenshots) {
+  await verifyArtistSwitch(send, url);
   const catalog = JSON.parse(readFileSync(join(extensionRoot, 'src/data/catalog.json'), 'utf8'));
   const loaded = `document.querySelectorAll('.album').length === ${catalog.playlists.length}`;
   if (screenshots) {
@@ -432,10 +509,10 @@ async function verifyPlayback(popup, send, url) {
   console.log('PASS live playback checkpoints and keyboard focus');
   await reopened.evaluate("chrome.runtime.sendMessage({type:'CLEAR_QUEUE'})");
   console.log('PASS pause, seek, resume and automatic transition to the next track');
-  await verifyFavoriteQueue(reopened);
+  await verifyFavoriteQueue(reopened, send, url);
 }
 
-async function verifyFavoriteQueue(page) {
+async function verifyFavoriteQueue(page, send, url) {
   // Drop the synthetic av123456 fixture before any Favorites playback. This profile is disposable.
   const cleared = await page.evaluate(`chrome.runtime.sendMessage({
     type: 'UPDATE_LIBRARY', action: 'clearFavoriteTracks', args: []
@@ -491,6 +568,29 @@ async function verifyFavoriteQueue(page) {
   }
   const saved = await page.evaluate("chrome.storage.local.get('gingerPlayerState').then(d => d.gingerPlayerState.favoriteIds)");
   assert.deepEqual(saved, ids(favorites));
+  await open(ballads);
+  await click('#content [data-action="playAll"]');
+  await checkPlaying(ballads.tracks);
+  const full = await openPage(send, url + '?full=1#artists', 1280, 900);
+  await full.waitFor("!!document.querySelector('.artist-card[data-artist=\"S.H.E\"]')", 'full player artist list');
+  await full.pointerClick('.artist-card[data-artist="S.H.E"]');
+  const artistSongs = await page.evaluate(`(async () => {
+    const { cacheKey, buildCatalog } = await import(chrome.runtime.getURL('src/core/catalog.js'));
+    const { tracks } = buildCatalog((await chrome.storage.local.get(cacheKey))[cacheKey]);
+    return tracks.filter(track => track.artist.split('、').includes('S.H.E'));
+  })()`);
+  await full.pointerClick('.artist-hero [data-action="playAll"]', async () => {
+    await page.evaluate("chrome.runtime.sendMessage({type:'UPDATE_LIBRARY',action:'setPlayMode',args:['queue']})");
+    await full.waitFor("document.querySelector('#mode').title === '列表循环'", 'playback mode change during artist click');
+  });
+  await full.waitFor(`document.querySelector('#playing b')?.textContent === ${JSON.stringify(artistSongs[0].title)}
+    && document.querySelector('#toggle').title === '暂停'`, 'artist playing in full player');
+  await page.waitFor(`document.querySelector('#content .song.selected .play-song b')?.textContent === ${JSON.stringify(artistSongs[0].title)}`,
+    'the already open popup queue to follow the full player');
+  await full.close();
+  await checkPlaying(artistSongs);
+  await page.evaluate("chrome.runtime.sendMessage({type:'UPDATE_LIBRARY',action:'setPlayMode',args:['sequence']})");
+  console.log('PASS real playback from 流年 to S.H.E during a concurrent player update');
   await open(ballads);
   await click('#content [data-action="playAll"]');
   await checkPlaying(ballads.tracks);

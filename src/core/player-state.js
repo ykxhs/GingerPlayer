@@ -24,25 +24,36 @@ export function createInitialState() {
 
 export function hydrateState(rawState = {}) {
   const base = { ...createInitialState(), ...(isPlainObject(rawState) ? rawState : {}) };
-  const renamedIds = new Map();
-  const restoreTrack = (raw) => {
+  // Old installations identified every part of a video by the same bare BV/av ID.
+  // Resolve the queue selection independently from saved library references.
+  const queueIds = new Map();
+  const savedIds = new Map();
+  const searchIds = new Map();
+  const restoreTrack = (ids) => (raw) => {
     // Before song metadata was separate, a direct track's artist was the uploader.
     const legacy = raw?.url && !Object.hasOwn(raw, 'videoTitle') && raw.id === normalizeSourceId(raw);
-    const track = normalizeTrack(legacy ? {
-      ...raw,
-      videoTitle: raw.title === raw.id ? '' : raw.title,
-      uploader: raw.artist === '哔哩哔哩' ? '' : raw.artist,
-      artist: '',
-      title: ''
-    } : raw);
-    if (raw?.id && track.id && raw.id !== track.id) renamedIds.set(raw.id, track.id);
+    if (legacy) {
+      raw = raw.metadataEdited ? { ...raw, videoTitle: '' } : {
+        ...raw,
+        videoTitle: raw.title === raw.id ? '' : raw.title,
+        uploader: raw.artist === '哔哩哔哩' ? '' : raw.artist,
+        artist: '',
+        title: ''
+      };
+    }
+    const track = normalizeTrack(raw);
+    // Prefer an exact ID (the uncut first part), otherwise keep the first match.
+    if (track.id) {
+      ids.set(track.id, track.id);
+      if (raw.id && !ids.has(raw.id)) ids.set(raw.id, track.id);
+    }
     return track;
   };
-  const searchResults = normalizeTrackList(base.searchResults, restoreTrack);
-  const savedTracks = normalizeTrackList(Object.values(isPlainObject(base.tracksById) ? base.tracksById : {}), restoreTrack);
-  const queue = normalizeTrackList(base.queue, restoreTrack);
+  const searchResults = normalizeTrackList(base.searchResults, restoreTrack(searchIds));
+  const savedTracks = normalizeTrackList(Object.values(isPlainObject(base.tracksById) ? base.tracksById : {}), restoreTrack(savedIds));
+  const queue = normalizeTrackList(base.queue, restoreTrack(queueIds));
   const tracksById = rememberTracks({ tracksById: {} }, [...queue, ...searchResults, ...savedTracks]);
-  const restoreId = (id) => renamedIds.get(id) || id;
+  const restoreId = (id) => savedIds.get(id) || queueIds.get(id) || searchIds.get(id) || id;
   const restoreIds = (ids) => [...new Set(normalizeIdList(ids).map(restoreId))].filter((id) => Object.hasOwn(tracksById, id));
   const favoriteIds = restoreIds(base.favoriteIds);
   const recentTrackIds = restoreIds(base.recentTrackIds);
@@ -50,7 +61,8 @@ export function hydrateState(rawState = {}) {
   const selectedPlaylistId = playlists.some((playlist) => playlist.id === base.selectedPlaylistId)
     ? base.selectedPlaylistId
     : playlists[0]?.id || null;
-  const selectedTrackId = queue.find((track) => track.id === restoreId(base.selectedTrackId))?.id;
+  const selectedId = queueIds.get(base.selectedTrackId) || base.selectedTrackId;
+  const selectedTrackId = queue.find((track) => track.id === selectedId)?.id;
   const legacyMode = base.repeatOne ? 'one' : base.repeatQueue ? 'queue' : 'sequence';
   const playMode = PLAY_MODES.has(rawState?.playMode) ? rawState.playMode : legacyMode;
 
@@ -615,7 +627,10 @@ function readBackupTrack(raw) {
   requireBackup(typeof source === 'string' && /^(BV[0-9a-zA-Z]{2,32}|av\d{1,20})$/.test(source));
   const catalogId = /^catalog-song-([1-9]\d*)$/.exec(raw.id);
   const track = normalizeTrack({ ...raw, id: source, songId: catalogId?.[1] });
-  requireBackup(track.id === raw.id && track.url === raw.url && track.title);
+  // Older direct links can use the bare BV/av ID even for a part or clip.
+  // Its canonical URL and source must still agree; never accept an arbitrary alias.
+  const barePart = track.bvid === source && raw.id === source;
+  requireBackup((track.id === raw.id || barePart) && track.url === raw.url && track.title);
   return track;
 }
 
@@ -626,15 +641,18 @@ function readBackup(backup) {
   requireBackup(Array.isArray(backup.tracks) && backup.tracks.length <= 30000);
   requireBackup(Array.isArray(backup.playlists) && backup.playlists.length <= 5000);
   const tracks = new Map();
+  const renamed = new Map();
   for (const raw of backup.tracks) {
     const track = readBackupTrack(raw);
     requireBackup(!tracks.has(track.id));
     tracks.set(track.id, track);
+    if (track.id !== raw.id) renamed.set(raw.id, renamed.has(raw.id) ? null : track.id);
   }
   const readIds = (ids) => {
-    requireBackup(Array.isArray(ids) && ids.length <= tracks.size && new Set(ids).size === ids.length);
-    requireBackup(ids.every((id) => tracks.has(id)));
-    return [...ids];
+    requireBackup(Array.isArray(ids) && ids.length <= tracks.size);
+    const restored = ids.map((id) => tracks.has(id) ? id : renamed.get(id));
+    requireBackup(restored.every((id) => tracks.has(id)) && new Set(restored).size === ids.length);
+    return restored;
   };
   const favoriteIds = readIds(backup.favoriteIds);
   const seen = new Set();

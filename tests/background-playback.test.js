@@ -330,6 +330,98 @@ test('Play All supersedes a previous next command still waiting for its storage 
   assert.equal(player.state().selectedTrackId, songs[2].id);
 });
 
+test('pause while the selection is waiting on storage keeps the requested queue silent', async (t) => {
+  const player = await openPlayer(t, createInitialState());
+  const old = await player.request({ type: 'PLAY_TRACK', track: oldTrack });
+  const selected = songs[2];
+  const selecting = player.request({ type: 'PLAY_COLLECTION', tracks: songs, startTrackId: selected.id });
+  const pause = player.request({ type: 'PLAYER_COMMAND', command: 'pause' });
+  assert.equal((await selecting).ok, true);
+  assert.equal((await pause).ok, true);
+  assert.deepEqual(player.lookups, [oldTrack.id]);
+  assert.deepEqual(player.messages.filter(m => m.action === 'stop').map(m => m.playbackId), [old.status.playbackId]);
+  assert.deepEqual(player.state().queue.map(track => track.id), songs.map(track => track.id));
+  assert.equal(player.state().selectedTrackId, selected.id);
+  assert.equal(player.state().playbackId, null);
+  assert.equal(player.state().isPlaying, false);
+  assert.deepEqual(player.state().recentTrackIds, [oldTrack.id]);
+  const resumed = await player.request({ type: 'PLAYER_COMMAND', command: 'play' });
+  assert.equal(resumed.status.trackId, selected.id);
+});
+
+test('a queued pause cancels a pending step or resume and cannot start an ended track’s successor', async (t) => {
+  const player = await openPlayer(t, createInitialState());
+  const first = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  const pause = () => player.request({ type: 'MEDIA_SESSION_COMMAND', command: 'pause' });
+  await Promise.all([player.request({ type: 'PLAYER_COMMAND', command: 'next-track' }), pause()]);
+  await Promise.all([player.request({ type: 'PLAYER_COMMAND', command: 'play' }), pause()]);
+  assert.equal(player.messages.some(m => m.action === 'resume'), false);
+  assert.equal(player.state().playbackId, first.status.playbackId);
+  assert.equal(player.state().isPlaying, false);
+  await player.request({ type: 'PLAYER_COMMAND', command: 'play' });
+  await Promise.all([end(player), player.request({ type: 'GET_PLAYBACK_STATUS' }), pause()]);
+  assert.deepEqual(player.lookups, [songs[0].id]);
+  assert.equal(player.state().isPlaying, false);
+});
+
+test('same-turn steps are applied in order and only resolve their final target', async (t) => {
+  const player = await openPlayer(t, createInitialState());
+  const step = (command) => player.request({ type: 'PLAYER_COMMAND', command });
+  await Promise.all([
+    player.request({ type: 'PLAY_COLLECTION', tracks: songs }),
+    step('next-track'), step('next-track'), step('previous-track')
+  ]);
+  assert.deepEqual(player.lookups, [songs[1].id]);
+  assert.equal(player.state().selectedTrackId, songs[1].id);
+  await Promise.all([step('previous-track'), step('previous-track')]);
+  assert.deepEqual(player.lookups, [songs[1].id, songs[4].id]);
+  assert.equal(player.state().selectedTrackId, songs[4].id);
+});
+
+test('rapid next and previous step from the pending target, including a wraparound', { timeout: 3000 }, async (t) => {
+  for (const [command, pending, expected] of [['next-track', 1, 2], ['previous-track', 4, 3]]) {
+    await t.test(command, async (t) => {
+      const loading = slowLookup(songs[pending]);
+      const player = await openPlayer(t, createInitialState(), loading);
+      await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+      const firstStep = player.request({ type: 'PLAYER_COMMAND', command });
+      const signal = await loading.started;
+      const result = await player.request({ type: 'MEDIA_SESSION_COMMAND', command });
+      await firstStep;
+      assert.equal(signal.aborted, true);
+      assert.deepEqual(player.lookups, [songs[0].id, songs[pending].id, songs[expected].id]);
+      assert.equal(result.status.trackId, songs[expected].id);
+      assert.deepEqual(player.state().recentTrackIds, [songs[expected].id, songs[0].id]);
+    });
+  }
+});
+
+test('cancelling a step after it replaced the audio drops both retired playback IDs', { timeout: 2000 }, async (t) => {
+  const waiting = Promise.withResolvers();
+  const player = await openPlayer(t, createInitialState(), {
+    play(track) {
+      if (track.id !== songs[1].id) return;
+      waiting.resolve();
+      return new Promise(() => {});
+    }
+  });
+  const first = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  const step = player.request({ type: 'PLAYER_COMMAND', command: 'next-track' });
+  await waiting.promise;
+  const pending = player.messages.at(-1);
+  const pause = await player.request({ type: 'PLAYER_COMMAND', command: 'pause' });
+  await step;
+  assert.equal(pause.status, null);
+  assert.equal(player.messages.find(m => m.action === 'stop').playbackId, pending.playbackId);
+  assert.equal(player.state().playbackId, null);
+  assert.equal(player.state().isPlaying, false);
+  await player.request({ type: 'OFFSCREEN_PLAYBACK_ERROR', ...first.status });
+  await player.request({ type: 'OFFSCREEN_TRACK_ENDED', trackId: pending.track.id, playbackId: pending.playbackId });
+  assert.equal(player.state().error, '');
+  assert.equal(player.state().selectedTrackId, songs[0].id);
+  assert.deepEqual(player.lookups, [songs[0].id, songs[1].id]);
+});
+
 test('same-turn selections resolve and play only the final choice, for both a track and a collection', async (t) => {
   const player = await openPlayer(t, createInitialState());
   const pick = (track) => player.request({ type: 'PLAY_TRACK', track });

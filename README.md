@@ -5,7 +5,7 @@
 <p align="center">在 Chrome 里听 B 站的歌。关掉弹窗，音乐继续。</p>
 
 <p align="center">
-  <a href="https://github.com/ykxhs/GingerPlayer/raw/refs/heads/main/downloads/GingerPlayer.zip"><strong>下载播放器 v0.4.2 · ZIP</strong></a>　·　
+  <a href="https://github.com/ykxhs/GingerPlayer/raw/refs/heads/main/downloads/GingerPlayer.zip"><strong>下载播放器 v0.4.3 · ZIP</strong></a>　·　
   <a href="https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/">在线选歌</a>　·　
   <a href="docs/catalog.md">曲目表</a>　·　
   <a href="https://github.com/ykxhs/GingerPlayer/issues/new/choose">推荐歌曲或反馈问题</a>
@@ -66,6 +66,8 @@
 
 想只听收藏，打开「收藏」点「播放全部」，队列会立即换成你的收藏。点歌单或曲库里的某首歌，会从这首开始接着播。音频还在连接时也可以换歌，播放器会按最后一次选择播放。
 
+在歌手主页点「播放全部」，队列会换成这位歌手的作品，包含合唱。底栏的播放键控制已有队列。队列为空时，底栏显示即将播放的第一首，搜索后会从第一个有歌曲的分组开始播。
+
 想保留当前队列，点歌曲旁的加号可以追加，点「··· → 下一首播放」可以插队。播放键左侧的模式按钮可切换顺序播放、列表循环、单曲循环和随机播放。
 
 | 操作 | 快捷键 |
@@ -83,6 +85,7 @@
 ## 更新和备份
 
 - **原地更新**　下载新版，解压后覆盖原文件夹里的扩展文件，在 `chrome://extensions` 点 GingerPlayer 的重新加载按钮。不要先卸载，卸载会清除浏览器里保存的数据。
+- **确认版本**　重新打开播放器，点搜索框右侧的「备份与恢复」即可查看当前运行的版本。刷新曲库只会更新歌曲和歌单。
 - **换电脑或换目录**　先点搜索框右侧的备份图标，选「导出备份」。在新安装的播放器里打开同一入口，选择 JSON 文件合并。备份包含收藏、个人歌单和手动修正的信息，不含音频或播放记录。如果同一份歌单已在本机，或同一首歌已在本机改过名，会优先保留本机版本。
 
 ## 常见问题

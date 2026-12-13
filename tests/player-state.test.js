@@ -309,6 +309,77 @@ test('hydrates legacy segment references and keeps the original video and upload
   assert.deepEqual(hydrateState(state), state);
 });
 
+test('bare video IDs select the uncut first part even when later legacy rows share its ID', () => {
+  const id = rawTrack.bvid;
+  const url = 'https://www.bilibili.com/video/' + id;
+  const first = { id, url, title: '第一首', videoTitle: '合辑' };
+  const second = { ...first, url: url + '?p=2', title: '第二首' };
+  const clip = { ...first, title: '片段', startTime: 15, endTime: 35 };
+  for (const queue of [[first, second, clip], [clip, second, first]]) {
+    const state = hydrateState({
+      queue, selectedTrackId: id, isPlaying: true, playbackId: 'session', playbackPosition: 12,
+      favoriteIds: [id], recentTrackIds: [id], playlists: [{ id: 'old', name: '旧歌单', trackIds: [id] }]
+    });
+    assert.deepEqual(state.queue.map(item => item.id), queue.map(item => normalizeTrack(item).id));
+    assert.equal(state.selectedTrackId, id);
+    assert.equal(state.playbackId, 'session');
+    assert.equal(state.playbackPosition, 12);
+    assert.deepEqual(state.favoriteIds, [id]);
+    assert.deepEqual(state.recentTrackIds, [id]);
+    assert.deepEqual(getPlaylistTracks(state), [normalizeTrack(first)]);
+    assert.deepEqual(hydrateState(state), state);
+  }
+});
+
+test('legacy selection follows the queued part while saved references follow their own recording', () => {
+  const id = 'av170001';
+  const url = 'https://www.bilibili.com/video/' + id;
+  const first = { id, url, title: '原曲', videoTitle: '视频' };
+  const second = { id, url: url + '?p=2', title: '本地歌名', artist: '本地歌手', metadataEdited: true };
+  for (const [playing, saved] of [[first, second], [second, first]]) {
+    const state = hydrateState({
+      queue: [playing], selectedTrackId: id, isPlaying: true, playbackId: 'session',
+      searchResults: [{ ...first, url: url + '?p=3' }], tracksById: { [id]: saved },
+      favoriteIds: [id], recentTrackIds: [id], playlists: [{ id: 'old', name: '旧歌单', trackIds: [id] }]
+    });
+    assert.equal(state.selectedTrackId, normalizeTrack(playing).id);
+    assert.equal(state.queue[0].url, playing.url);
+    assert.equal(state.isPlaying, true);
+    assert.deepEqual(getFavoriteTracks(state), [normalizeTrack(saved)]);
+    assert.deepEqual(getPlaylistTracks(state), [normalizeTrack(saved)]);
+    assert.deepEqual(getRecentTracks(state), [normalizeTrack(saved)]);
+    assert.equal(state.tracksById[id + ':p2'].title, '本地歌名');
+    assert.equal(state.tracksById[id + ':p2'].artist, '本地歌手');
+    assert.deepEqual(hydrateState(state), state);
+  }
+});
+
+test('merging bare-ID legacy backups restores each part or clip without editing the active first part', () => {
+  const first = normalizeTrack(rawTrack);
+  const active = toggleFavorite(addToQueue(createInitialState(), first), first.id);
+  const destination = { ...active, playbackId: 'playing', playbackPosition: 31, isPlaying: true };
+  for (const fields of [{ url: first.url + '?p=2' }, { startTime: 30, endTime: 60 }]) {
+    const saved = normalizeTrack({ ...first, ...fields, title: '本地修订', artist: '歌手', metadataEdited: true });
+    const legacy = {
+      format: 'GingerPlayer', version: 1, tracks: [{ ...saved, id: first.id }],
+      favoriteIds: [first.id], playlists: [{ id: 'old', name: '旧歌单', trackIds: [first.id] }]
+    };
+    const restored = mergeLibrary(destination, legacy);
+    assert.deepEqual(restored.queue, [first]);
+    assert.equal(restored.selectedTrackId, first.id);
+    assert.equal(restored.playbackId, 'playing');
+    assert.equal(restored.playbackPosition, 31);
+    assert.deepEqual(getFavoriteTracks(restored), [first, saved]);
+    assert.deepEqual(getPlaylistTracks(restored), [saved]);
+    assert.deepEqual(mergeLibrary(restored, legacy), restored);
+    assert.deepEqual(getFavoriteTracks(mergeLibrary(createInitialState(), exportLibrary(restored))), [first, saved]);
+    assert.throws(() => mergeLibrary(destination, { ...legacy, tracks: [{ ...legacy.tracks[0], id: 'av9' }] }), /备份/);
+    assert.throws(() => mergeLibrary(destination, { ...legacy, tracks: [{ ...legacy.tracks[0], url: 'https://www.bilibili.com/video/av9' }] }), /备份/);
+    const ambiguous = { ...legacy, tracks: [...legacy.tracks, { ...legacy.tracks[0], url: first.url + '?p=3' }] };
+    assert.throws(() => mergeLibrary(destination, ambiguous), /备份/);
+  }
+});
+
 test('local edits survive replay, search refresh, import and queue replacement', () => {
   const original = { songId: 12, bvid: 'BV1xx411c7mD', title: '歌名', artist: '歌手', videoTitle: '视频原名', uploader: 'UP 主' };
   const cloud = { id: 2, name: '云端', tracks: [original] };
