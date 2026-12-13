@@ -168,6 +168,212 @@ test('batch queueing and playing next keep the existing playback and report only
 
 const songs = ['BV1First', 'BV1Second', 'BV1Third', 'BV1Fourth', 'BV1Fifth'].map((id) => ({ id, title: id }));
 
+test('Play All publishes favorites and stops the previous audio before lookup, then skips a missing first song', async (t) => {
+  const previous = { songId: 16, bvid: 'BV1bogY6zEZo', title: '流年', artist: '王菲' };
+  const favorites = [
+    { songId: 46, bvid: 'BV1ry411z7m5', title: '勇气', artist: '梁静茹' },
+    { songId: 43, bvid: 'BV1Sy4y1R75J', title: '江南', artist: '林俊杰' },
+    { songId: 60, bvid: 'BV15G4y1g7o5', title: '红日', artist: '李克勤' }
+  ];
+  let atLookup;
+  const player = await openPlayer(t, createInitialState(), {
+    lookup(id) {
+      if (id !== favorites[0].bvid) return;
+      atLookup = {
+        queue: player.state().queue.map((track) => track.title),
+        selected: player.state().selectedTrackId,
+        stopped: player.messages.some((message) => message.action === 'stop')
+      };
+      return Response.json({ code: -404, message: '视频不存在' });
+    }
+  });
+  const old = await player.request({ type: 'PLAY_COLLECTION', tracks: [previous] });
+  for (const track of favorites) await player.request({ type: 'UPDATE_LIBRARY', action: 'favoriteTrack', args: [track] });
+  const result = await player.request({ type: 'PLAY_COLLECTION', favorites: true });
+  assert.deepEqual(atLookup, { queue: ['勇气', '江南', '红日'], selected: 'catalog-song-46', stopped: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.status.trackId, 'catalog-song-43');
+  assert.deepEqual(player.lookups, [previous.bvid, favorites[0].bvid, favorites[1].bvid]);
+  await player.request({ type: 'OFFSCREEN_TRACK_ENDED', ...old.status });
+  await player.request({ type: 'OFFSCREEN_PLAYBACK_ERROR', ...old.status });
+  await player.request({ type: 'OFFSCREEN_PLAYBACK_PROGRESS', ...old.status, currentTime: 120 });
+  assert.deepEqual(player.state().queue.map((track) => track.id), player.state().favoriteIds);
+  assert.deepEqual(player.state().queue.map((track) => track.title), ['勇气', '江南', '红日']);
+  assert.equal(player.state().playbackId, result.status.playbackId);
+  assert.equal(player.state().playbackPosition, 0);
+  assert.equal(player.state().isPlaying, true);
+});
+
+test('a favorite pick uses the latest saved list and never substitutes its first song for a removed pick', async (t) => {
+  const player = await openPlayer(t, createInitialState());
+  const favorite = (track) => player.request({ type: 'UPDATE_LIBRARY', action: 'favoriteTrack', args: [track] });
+  const pick = (track) => player.request({ type: 'PLAY_COLLECTION', favorites: true, startTrackId: track.id });
+  await favorite(songs[0]);
+  const [, chosen] = await Promise.all([favorite(songs[1]), pick(songs[1])]);
+  assert.equal(chosen.status.trackId, songs[1].id);
+  assert.deepEqual(player.state().queue.map(track => track.id), player.state().favoriteIds);
+  await favorite(songs[1]);
+  const stale = await pick(songs[1]);
+  assert.equal(stale.ok, false);
+  assert.equal(player.state().playbackId, chosen.status.playbackId);
+  assert.deepEqual(player.lookups, [songs[1].id]);
+});
+
+test('Play All keeps the new queue paused on failure and bounds retries, including repeat-one', async (t) => {
+  for (const playMode of ['sequence', 'one']) {
+    await t.test(playMode, async (t) => {
+      const player = await openPlayer(t, { ...createInitialState(), playMode }, {
+        lookup(id) { if (id !== oldTrack.id) throw new Error('offline'); }
+      });
+      await player.request({ type: 'PLAY_COLLECTION', tracks: [oldTrack] });
+      await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+      assert.deepEqual(player.state().queue.map((track) => track.id), songs.map((track) => track.id));
+      assert.deepEqual(player.lookups.slice(1), songs.slice(0, playMode === 'one' ? 1 : 3).map((track) => track.id));
+      assert.equal(player.state().isPlaying, false);
+      assert.equal(player.state().playbackId, null);
+      assert.ok(player.state().error);
+      assert.equal(player.messages.filter((message) => message.action === 'play').length, 1);
+    });
+  }
+});
+
+test('manual picks stop the old song, never skip and can retry the selected track in the intended queue', async (t) => {
+  for (const type of ['PLAY_COLLECTION', 'PLAY_TRACK']) {
+    await t.test(type, async (t) => {
+      const selected = songs[1];
+      let fail = true, atLookup;
+      const player = await openPlayer(t, createInitialState(), {
+        lookup(id) {
+          if (fail && id === selected.id) {
+            atLookup = { selected: player.state().selectedTrackId, stopped: player.messages.some((m) => m.action === 'stop') };
+            throw new Error('offline');
+          }
+        }
+      });
+      await player.request({ type: 'PLAY_COLLECTION', tracks: type === 'PLAY_TRACK' ? songs : [oldTrack] });
+      const result = await player.request(type === 'PLAY_TRACK'
+        ? { type, track: selected }
+        : { type, tracks: songs, startTrackId: selected.id });
+      assert.deepEqual(atLookup, { selected: selected.id, stopped: true });
+      assert.equal(result.ok, false);
+      assert.deepEqual(player.lookups.slice(1), [selected.id]);
+      assert.deepEqual(player.state().queue.map((track) => track.id), songs.map((track) => track.id));
+      assert.equal(player.state().selectedTrackId, selected.id);
+      assert.equal(player.state().isPlaying, false);
+      assert.equal(player.state().playbackId, null);
+      assert.ok(player.state().error);
+      fail = false;
+      const retry = await player.request({ type: 'PLAYER_COMMAND', command: 'toggle-playback' });
+      assert.equal(retry.status.trackId, selected.id);
+      assert.equal(player.state().error, '');
+    });
+  }
+});
+
+function slowLookup(track) {
+  const loading = Promise.withResolvers();
+  return {
+    started: loading.promise,
+    lookup(id, signal) {
+      if (id !== track.id) return;
+      loading.resolve(signal);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(Response.json({ code: 0, data: { cid: 1 } })), 500);
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        }, { once: true });
+      });
+    }
+  };
+}
+
+test('a new collection cancels a pending manual lookup and the stale song cannot start', { timeout: 2000 }, async (t) => {
+  const loading = slowLookup(oldTrack);
+  const player = await openPlayer(t, createInitialState(), loading);
+  const first = player.request({ type: 'PLAY_COLLECTION', tracks: [oldTrack], startTrackId: oldTrack.id });
+  const signal = await loading.started;
+  const latest = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  await first;
+  assert.equal(signal.aborted, true);
+  assert.equal(latest.status.trackId, songs[0].id);
+  assert.deepEqual(player.messages.filter((m) => m.action === 'play').map((m) => m.track.id), [songs[0].id]);
+  assert.deepEqual(player.state().queue.map((track) => track.id), songs.map((track) => track.id));
+});
+
+test('pausing while the successor loads cannot undo removal of the playing song', { timeout: 2000 }, async (t) => {
+  const loading = slowLookup(songs[1]);
+  const player = await openPlayer(t, createInitialState(), loading);
+  const old = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  const removing = player.request({ type: 'REMOVE_QUEUE_TRACK', trackId: songs[0].id });
+  const signal = await loading.started;
+  const paused = await player.request({ type: 'PLAYER_COMMAND', command: 'pause' });
+  assert.equal((await removing).ok, true);
+  assert.equal(paused.ok, true);
+  assert.equal(signal.aborted, true);
+  await player.request({ type: 'OFFSCREEN_TRACK_ENDED', ...old.status });
+  assert.deepEqual(player.state().queue.map((track) => track.id), songs.slice(1).map((track) => track.id));
+  assert.equal(player.state().selectedTrackId, songs[1].id);
+  assert.equal(player.state().isPlaying, false);
+  assert.equal(player.state().playbackId, null);
+});
+
+test('Play All supersedes a previous next command still waiting for its storage read', async (t) => {
+  const player = await openPlayer(t, createInitialState());
+  await player.request({ type: 'PLAY_COLLECTION', tracks: songs.slice(0, 2) });
+  await player.request({ type: 'UPDATE_LIBRARY', action: 'favoriteTrack', args: [songs[2]] });
+  const next = player.request({ type: 'PLAYER_COMMAND', command: 'next-track' });
+  const favorites = player.request({ type: 'PLAY_COLLECTION', favorites: true });
+  await Promise.all([next, favorites]);
+  assert.deepEqual(player.lookups, [songs[0].id, songs[2].id]);
+  assert.deepEqual(player.state().queue.map((track) => track.id), [songs[2].id]);
+  assert.equal(player.state().selectedTrackId, songs[2].id);
+});
+
+test('same-turn selections resolve and play only the final choice, for both a track and a collection', async (t) => {
+  const player = await openPlayer(t, createInitialState());
+  const pick = (track) => player.request({ type: 'PLAY_TRACK', track });
+  const list = (tracks) => player.request({ type: 'PLAY_COLLECTION', tracks });
+  await Promise.all([list(songs), pick(songs[1]), list(songs.slice(2))]);
+  assert.deepEqual(player.lookups, [songs[2].id]);
+  assert.deepEqual(player.state().queue.map((track) => track.id), songs.slice(2).map((track) => track.id));
+  await Promise.all([pick(songs[3]), list(songs), pick(songs[4])]);
+  assert.deepEqual(player.lookups, [songs[2].id, songs[4].id]);
+  assert.deepEqual(player.messages.filter((m) => m.action === 'play').map((m) => m.track.id), player.lookups);
+  assert.equal(player.state().selectedTrackId, songs[4].id);
+});
+
+test('new selection interrupts an offscreen resume without restarting the old song', { timeout: 2000 }, async (t) => {
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let completed = false;
+  const player = await openPlayer(t, createInitialState(), {
+    async resume() {
+      waiting.resolve();
+      await release.promise;
+      completed = true;
+    }
+  });
+  const old = await player.request({ type: 'PLAY_COLLECTION', tracks: [oldTrack] });
+  await player.request({ type: 'PLAYER_COMMAND', command: 'pause' });
+  const resume = player.request({ type: 'PLAYER_COMMAND', command: 'play' });
+  await waiting.promise;
+  const timer = setTimeout(release.resolve, 500);
+  try {
+    const latest = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+    assert.equal(completed, false, 'replacement must not wait for audio.play() to settle');
+    assert.equal(latest.status.trackId, songs[0].id);
+  } finally {
+    clearTimeout(timer);
+    release.resolve();
+    await resume;
+  }
+  await player.request({ type: 'OFFSCREEN_PLAYBACK_ERROR', ...old.status });
+  assert.deepEqual(player.lookups, [oldTrack.id, songs[0].id]);
+  assert.equal(player.state().selectedTrackId, songs[0].id);
+  assert.equal(player.state().isPlaying, true);
+});
+
 async function end(player) {
   const { playbackId, selectedTrackId: trackId } = player.state();
   player.finish();
@@ -196,14 +402,16 @@ test('automatic transition skips a missing source and a failed stream, without w
   assert.equal(player.writes(), writes + 1);
 });
 
-test('an explicit request for an unavailable song leaves existing playback untouched', async (t) => {
+test('manual next or previous on an unavailable song leaves existing playback untouched', async (t) => {
   const player = await openPlayer(t, createInitialState(), {
-    lookup(id) { if (id === 'BV1Second') throw new Error('offline'); }
+    lookup(id) { if (id !== 'BV1First') throw new Error('offline'); }
   });
   const first = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
   const requested = await player.request({ type: 'PLAYER_COMMAND', command: 'next-track' });
   assert.equal(requested.ok, false);
-  assert.deepEqual(player.lookups, ['BV1First', 'BV1Second']);
+  const previous = await player.request({ type: 'PLAYER_COMMAND', command: 'previous-track' });
+  assert.equal(previous.ok, false);
+  assert.deepEqual(player.lookups, ['BV1First', 'BV1Second', 'BV1Fifth']);
   assert.equal(player.state().playbackId, first.status.playbackId);
   assert.equal(player.state().isPlaying, true);
 });
@@ -318,15 +526,29 @@ test('progress checkpoints survive document loss and ignore duplicate, paused an
   assert.equal(player.state().playbackPosition, 29);
 });
 
-test('storage failures after play and resume roll back only the matching audio without refetching', async (t) => {
+test('a failed initial queue write prevents any lookup or playback', async (t) => {
   const player = await openPlayer(t, createInitialState());
   player.failWrites(true);
   const first = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
   assert.equal(first.ok, false);
   assert.match(first.error, /存储写入失败/);
-  assert.deepEqual(player.messages.map((m) => m.action), ['play', 'stop']);
-  assert.equal(player.messages[1].playbackId, player.messages[0].playbackId);
+  assert.deepEqual(player.lookups, []);
+  assert.ok(!player.messages.some((message) => message.action === 'play'));
   assert.equal(player.state().selectedTrackId, null);
+});
+
+test('storage failures after play and resume roll back only the matching audio without refetching', async (t) => {
+  let failAfterStart = true;
+  const player = await openPlayer(t, createInitialState(), {
+    play() { if (failAfterStart) player.failWrites(true); }
+  });
+  const first = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
+  assert.equal(first.ok, false);
+  assert.match(first.error, /存储写入失败/);
+  const actions = player.messages.filter((m) => ['play', 'stop'].includes(m.action));
+  assert.deepEqual(actions.map((m) => m.action), ['play', 'stop']);
+  assert.equal(actions[1].playbackId, actions[0].playbackId);
+  failAfterStart = false;
   player.failWrites(false);
   const started = await player.request({ type: 'PLAY_COLLECTION', tracks: songs });
   await player.request({ type: 'PLAYER_COMMAND', command: 'pause' });
@@ -377,9 +599,12 @@ async function openPlayer(t, initialState, options = {}) {
           case 'pause':
             status.paused = true;
             break;
-          case 'resume':
-            status.paused = false;
+          case 'resume': {
+            const previous = status;
+            await options.resume?.();
+            if (status === previous) status.paused = false;
             break;
+          }
           case 'seekTo':
             status.currentTime = message.currentTime;
             break;

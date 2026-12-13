@@ -121,8 +121,22 @@ async function openPage(send, url, width, height) {
   }
 
   const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  async function pointerClick(selector) {
+    const point = await evaluate(`(() => {
+      const button = document.querySelector(${JSON.stringify(selector)});
+      if (!button || button.disabled) return null;
+      button.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const box = button.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      return button.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+    })()`);
+    assert.ok(point, 'Not clickable: ' + selector);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, sessionId);
+    }
+  }
   const close = () => send('Target.closeTarget', { targetId });
-  return { evaluate, waitFor, click, screenshot, close };
+  return { evaluate, waitFor, click, pointerClick, screenshot, close };
 }
 
 async function verifyLibrary(page, catalog) {
@@ -194,6 +208,52 @@ async function verifyArtists(page, catalog, screenshotPrefix) {
   console.log(`PASS ${artist} artist profile, ${titles.length} explained recommendations and return navigation`);
 }
 
+async function verifyFastFavoriteSwitch(send, url) {
+  const page = await openPage(send, url + '#home/list/4', 448, 600);
+  try {
+    await page.waitFor("document.querySelector('.song .play-song b')?.textContent === '流年'", 'the ballads opener');
+    const result = await page.evaluate(`(async () => {
+      const original = chrome.runtime.sendMessage;
+      const pending = [];
+      const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+      const playAll = () => document.querySelector('#content [data-action="playAll"]').click();
+      const stub = (message, ...args) => message.type === 'PLAY_COLLECTION'
+        ? new Promise(resolve => pending.push({ message, resolve }))
+        : original.call(chrome.runtime, message, ...args);
+      try {
+        chrome.runtime.sendMessage = stub;
+        if (chrome.runtime.sendMessage !== stub) throw new Error('Cannot isolate playback requests');
+        playAll();
+        await tick();
+        document.querySelector('#nav [data-page="favorites"]').click();
+        await tick();
+        playAll();
+        await tick();
+        const requests = pending.map(({ message }) => Boolean(message.favorites));
+        // The new request finishes first. The delayed failure must not replace its UI.
+        pending[1]?.resolve({ ok: true });
+        await tick();
+        pending[0]?.resolve({ ok: false, error: '旧歌单连接失败' });
+        await tick();
+        return {
+          requests,
+          notice: document.querySelector('#notice').textContent,
+          busy: document.querySelector('#toggle').getAttribute('aria-busy')
+        };
+      } finally {
+        chrome.runtime.sendMessage = original;
+        for (const { resolve } of pending) resolve({ ok: true });
+      }
+    })()`);
+    assert.deepEqual(result.requests, [false, true], 'Favorites must be sent before the previous request settles');
+    assert.doesNotMatch(result.notice, /旧歌单连接失败/);
+    assert.notEqual(result.busy, 'true');
+    console.log('PASS switching immediately to Favorites ignores a delayed playlist error');
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyPopup(send, url, screenshots) {
   const catalog = JSON.parse(readFileSync(join(extensionRoot, 'src/data/catalog.json'), 'utf8'));
   const loaded = `document.querySelectorAll('.album').length === ${catalog.playlists.length}`;
@@ -238,6 +298,7 @@ async function verifyPopup(send, url, screenshots) {
   await popup.click('.song .favorite');
   await popup.waitFor(`chrome.storage.local.get('gingerPlayerState')
     .then(data => data.gingerPlayerState?.favoriteIds?.length === 1)`, 'the saved favorite');
+  await verifyFastFavoriteSwitch(send, url);
   await popup.click('.song .more');
   await popup.waitFor(`!!document.querySelector('dialog[open] [data-action="edit"]')`, 'the song actions');
   await popup.click('dialog[open] [data-action="edit"]');
@@ -371,6 +432,77 @@ async function verifyPlayback(popup, send, url) {
   console.log('PASS live playback checkpoints and keyboard focus');
   await reopened.evaluate("chrome.runtime.sendMessage({type:'CLEAR_QUEUE'})");
   console.log('PASS pause, seek, resume and automatic transition to the next track');
+  await verifyFavoriteQueue(reopened);
+}
+
+async function verifyFavoriteQueue(page) {
+  // Drop the synthetic av123456 fixture before any Favorites playback. This profile is disposable.
+  const cleared = await page.evaluate(`chrome.runtime.sendMessage({
+    type: 'UPDATE_LIBRARY', action: 'clearFavoriteTracks', args: []
+  })`);
+  assert.ok(cleared.ok);
+  const lists = await page.evaluate(`(async () => {
+    const { cacheKey, buildCatalog } = await import(chrome.runtime.getURL('src/core/catalog.js'));
+    const data = await chrome.storage.local.get([cacheKey, 'gingerPlayerState']);
+    const saved = data.gingerPlayerState.tracksById;
+    // The earlier editor test renamed a song also present in the ballads.
+    // Capture that override before changing queues, exactly as the user sees it.
+    return buildCatalog(data[cacheKey]).playlists.map(list => ({
+      ...list,
+      tracks: list.tracks.map(track => saved[track.id]?.metadataEdited ? saved[track.id] : track)
+    }));
+  })()`);
+  const ktv = lists.find(list => list.name === '华语 KTV 经典');
+  const ballads = lists.find(list => list.name === '深夜华语慢歌');
+  assert.equal(ballads.tracks[0].title, '流年');
+  const ids = tracks => tracks.map(track => track.id);
+  const click = page.pointerClick;
+  const open = async list => {
+    await click('#nav [data-page="home"]');
+    await click(`.album[data-album="${list.id}"] .open-album`);
+    await page.waitFor(`document.querySelector('#content h1')?.textContent === ${JSON.stringify(list.name)}`, list.name);
+  };
+  const checkPlaying = async (tracks, index = 0) => {
+    const selected = tracks[index];
+    await page.waitFor(`chrome.storage.local.get('gingerPlayerState').then(async ({ gingerPlayerState: state }) => {
+      if (state.selectedTrackId !== ${JSON.stringify(selected.id)} || !state.isPlaying ||
+          document.querySelector('#toggle').hasAttribute('aria-busy')) return false;
+      const audio = await chrome.runtime.sendMessage({ target: 'offscreen', action: 'getStatus' });
+      return audio?.ok && !audio.paused && audio.currentTime > 0.1 && audio.playbackId === state.playbackId &&
+        audio.trackId === state.selectedTrackId && audio.volume === 0 &&
+        document.querySelector('#playing b')?.textContent === ${JSON.stringify(selected.title)};
+    })`, 'actual audio and player bar for ' + selected.title);
+    const queue = await page.evaluate(`chrome.storage.local.get('gingerPlayerState')
+      .then(data => data.gingerPlayerState.queue.map(track => track.id))`);
+    assert.deepEqual(queue, ids(tracks), 'wrong queue while playing ' + selected.title);
+    await click('#nav [data-page="queue"]');
+    await page.waitFor("document.querySelector('#content h1')?.textContent === '播放队列'", 'opening the queue');
+    const titles = await page.evaluate("[...document.querySelectorAll('#content .song .play-song b')].map(b => b.textContent)");
+    assert.deepEqual(titles, tracks.map(track => track.title), 'visible queue while playing ' + selected.title);
+    assert.equal(await page.evaluate("document.querySelector('#content .song.selected .play-song b')?.textContent"), selected.title);
+  };
+
+  await open(ktv);
+  const favorites = [ktv.tracks[0], ktv.tracks[1]];
+  for (let i = 0; i < favorites.length; i++) {
+    const selector = `.song[data-index="${i}"] .favorite`;
+    await click(selector);
+    await page.waitFor(`document.querySelector('${selector}').classList.contains('accent')`, 'adding a real favorite');
+  }
+  const saved = await page.evaluate("chrome.storage.local.get('gingerPlayerState').then(d => d.gingerPlayerState.favoriteIds)");
+  assert.deepEqual(saved, ids(favorites));
+  await open(ballads);
+  await click('#content [data-action="playAll"]');
+  await checkPlaying(ballads.tracks);
+  await click('#nav [data-page="favorites"]');
+  await page.waitFor("document.querySelectorAll('#content .song').length === 2", 'two playable favorites');
+  await click('#content [data-action="playAll"]');
+  await checkPlaying(favorites);
+  await open(ktv);
+  await click('.song[data-index="1"] [data-action="play"]');
+  await checkPlaying(ktv.tracks, 1);
+  await page.evaluate("chrome.runtime.sendMessage({ type: 'CLEAR_QUEUE' })");
+  console.log('PASS real clicks replace 流年 with the Favorites queue, then start a different playlist at song two');
 }
 
 export async function runExtensionSmoke({ screenshots = false } = {}) {

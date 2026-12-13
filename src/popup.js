@@ -26,7 +26,7 @@ let seed, catalog, discovery, status, current, remote, focusedTrack, noticeTimer
 let visibleTracks = [];
 let searchGroups;
 let seeking = false;
-let busy = false;
+let pendingPlay = null;
 let lastVolume = 0.8;
 
 function notify(text, delay = 2800) {
@@ -44,9 +44,10 @@ function run(task) {
   });
 }
 
-async function send(type, fields = {}) {
+async function send(type, fields = {}, playRequest) {
   if (!inExtension) throw new Error('请在浏览器中安装 GingerPlayer 后使用此功能');
   const result = await chrome.runtime.sendMessage({ type, ...fields });
+  if (playRequest && pendingPlay !== playRequest) return;
   if (!result?.ok) throw new Error(result?.error || '播放器暂时无响应，请重试');
   if ('status' in result) {
     status = result.status;
@@ -437,18 +438,26 @@ function namePlaylist(list, track) {
     });
 }
 
-async function play(tracks, startTrackId) {
-  if (busy) return;
-  busy = true;
+function playCollection(tracks, startTrackId) {
+  const source = !query() && page === 'favorites' ? { favorites: true } : { tracks };
+  return play('PLAY_COLLECTION', { ...source, startTrackId });
+}
+
+async function play(type, fields) {
+  const request = pendingPlay = Symbol();
+  const connecting = '正在连接音频…';
   $('#toggle').setAttribute('aria-busy', 'true');
-  notify('正在连接音频…', 0);
+  notify(connecting, 0);
   try {
-    if (tracks) await send('PLAY_COLLECTION', { tracks, startTrackId });
-    else await send('PLAYER_COMMAND', { command: startTrackId });
+    await send(type, fields, request);
+  } catch (error) {
+    if (pendingPlay === request) throw error;
   } finally {
-    busy = false;
-    $('#toggle').removeAttribute('aria-busy');
-    notify('');
+    if (pendingPlay === request) {
+      pendingPlay = null;
+      $('#toggle').removeAttribute('aria-busy');
+      if ($('#notice').textContent === connecting) notify('');
+    }
   }
 }
 
@@ -469,9 +478,12 @@ async function act(target) {
     case 'toArtists': return go('artists');
     case 'artist': return go('artists', { kind: 'artist', id: target.dataset.artist });
     case 'similar': return showSimilar(track);
-    case 'playSeed': return play([songSeed(), ...visibleTracks]);
+    case 'playSeed': {
+      const seed = songSeed();
+      return playCollection([seed, ...visibleTracks], seed.id);
+    }
     case 'toLibrary': return go('library');
-    case 'playAlbum': return play(catalog.playlists.find((item) => item.id === id).tracks.map(edited));
+    case 'playAlbum': return playCollection(catalog.playlists.find((item) => item.id === id).tracks.map(edited));
     case 'saveList':
       await update('importPlaylist', list);
       return notify('已保存到我的歌单');
@@ -486,13 +498,13 @@ async function act(target) {
       if (!confirm('确定清空' + pages[page] + '？' + (page === 'queue' ? '播放会停止。' : ''))) return;
       if (page === 'queue') return send('CLEAR_QUEUE');
       return update(page === 'recent' ? 'clearRecentTracks' : 'clearFavoriteTracks');
-    case 'playAll': return play(tracks);
+    case 'playAll': return playCollection(tracks);
     case 'play':
       if (!group && page === 'queue') {
         if (track.id === state.selectedTrackId) return togglePlayback();
-        return send('PLAY_TRACK', { track });
+        return play('PLAY_TRACK', { track });
       }
-      return play(tracks, track.id);
+      return playCollection(tracks, track.id);
     case 'favorite': return update('favoriteTrack', track);
     case 'more': return showMenu(track);
     case 'editCurrent': return editSong(focusedTrack = current);
@@ -540,7 +552,7 @@ function range(input, fraction) {
 
 function renderTime() {
   if (seeking || !catalog) return;
-  const audio = status?.trackId === state.selectedTrackId ? status : null;
+  const audio = status?.playbackId === state.playbackId && status?.trackId === state.selectedTrackId ? status : null;
   const seconds = audio?.currentTime ?? state.playbackPosition;
   const progress = $('#progress');
   progress.disabled = !audio?.duration;
@@ -567,8 +579,11 @@ function renderPlayer() {
 }
 
 function togglePlayback() {
-  if (!state.queue.length) return play(catalog.tracks.map(edited));
-  return play(null, 'toggle-playback');
+  if (!state.queue.length && !pendingPlay) {
+    if (!query() && visibleTracks.length) return playCollection(visibleTracks);
+    return play('PLAY_COLLECTION', { tracks: catalog.tracks.map(edited) });
+  }
+  return play('PLAYER_COMMAND', { command: 'toggle-playback' });
 }
 
 function openBackup() {
@@ -650,8 +665,8 @@ function bindControls() {
   $('#discover').onclick = () => showSimilar(current);
   $('#like').onclick = () => run(() => update('favoriteTrack', current));
   $('#toggle').onclick = () => run(togglePlayback);
-  $('#prev').onclick = () => run(() => play(null, 'previous-track'));
-  $('#next').onclick = () => run(() => play(null, 'next-track'));
+  $('#prev').onclick = () => run(() => play('PLAYER_COMMAND', { command: 'previous-track' }));
+  $('#next').onclick = () => run(() => play('PLAYER_COMMAND', { command: 'next-track' }));
   $('#showQueue').onclick = () => go('queue');
   $('#mode').onclick = () => run(async () => {
     const order = Object.keys(modes);
@@ -731,7 +746,7 @@ async function init() {
   if (!full) send('GET_CURRENT_TAB_TRACK').then(() => $('#current').hidden = false).catch(() => {});
   let polling = false;
   async function poll() {
-    if (document.hidden || polling || busy) return;
+    if (document.hidden || polling || pendingPlay) return;
     polling = true;
     try { await send('GET_PLAYBACK_STATUS'); }
     catch { notify('播放器已断开，请重新打开'); clearInterval(timer); }

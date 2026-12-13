@@ -12,7 +12,12 @@ import { loadState, saveState } from './core/storage.js';
 
 let creatingOffscreenDocument = null;
 let pendingOperation = Promise.resolve();
-let autoAdvance = null;
+let activeLoad = null;
+let selectionVersion = 0;
+const playbackRequests = new Set([
+  'PLAY_TRACK', 'PLAY_COLLECTION', 'PLAYER_COMMAND', 'MEDIA_SESSION_COMMAND',
+  'GET_PLAYBACK_STATUS', 'OFFSCREEN_TRACK_ENDED'
+]);
 const maxAutoAttempts = 3;
 const checkpointInterval = 10;
 const libraryActions = {
@@ -42,20 +47,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 chrome.commands?.onCommand?.addListener((command) => {
-  command = interruptAdvance(command);
-  enqueue((state) => handleCommand(state, command)).catch(() => {});
+  handleMessage({ type: 'PLAYER_COMMAND', command }).catch(() => {});
 });
 
 enqueue(async (state) => {
   updateActionBadge(state);
-  await synchronizePlayback(state);
+  if (!selectionVersion) await synchronizePlayback(state);
 }).catch(() => {});
 
 async function handleMessage(message) {
   if (message.type === 'PLAYER_COMMAND' || message.type === 'MEDIA_SESSION_COMMAND') {
-    message = { ...message, command: interruptAdvance(message.command) };
+    message = { ...message, command: interruptLoad(message.command) };
   } else if (['PLAY_TRACK', 'PLAY_COLLECTION', 'CLEAR_QUEUE'].includes(message.type)) {
-    autoAdvance?.abort();
+    // A newer selection supersedes both a running lookup and clicks still
+    // waiting for the serialized storage read.
+    activeLoad?.abort();
+    selectionVersion++;
   }
   if (message.type === 'SEARCH_BILIBILI') {
     const tracks = await searchBilibili(message.query);
@@ -66,14 +73,19 @@ async function handleMessage(message) {
     });
   }
   if (message.type === 'GET_CURRENT_TAB_TRACK') return { ok: true, track: await getCurrentTabTrack() };
-  return enqueue(async (state) => ({ ok: true, ...await applyPlayerMessage(state, message) }));
+  const version = selectionVersion;
+  return enqueue(async (state) => {
+    // Keep unrelated edits (including queue removals) in their original order.
+    const superseded = version !== selectionVersion;
+    if (superseded && playbackRequests.has(message.type)) return { ok: true };
+    return { ok: true, ...await applyPlayerMessage(state, message, superseded) };
+  });
 }
 
-// Controls arrive before their serialized operations run. Cancel any in-flight
-// automatic load now, so a pause never waits for a list of dead sources.
-function interruptAdvance(command) {
-  if (!autoAdvance || !['pause', 'toggle-playback', 'next-track', 'previous-track'].includes(command)) return command;
-  autoAdvance.abort();
+// Cancel before enqueueing so controls never wait for a stalled audio source.
+function interruptLoad(command) {
+  if (!activeLoad || !['pause', 'toggle-playback', 'next-track', 'previous-track'].includes(command)) return command;
+  activeLoad.abort();
   return command === 'toggle-playback' ? 'pause' : command;
 }
 
@@ -83,7 +95,7 @@ function enqueue(operation) {
   return result;
 }
 
-async function applyPlayerMessage(state, message) {
+async function applyPlayerMessage(state, message, superseded) {
   switch (message.type) {
     case 'UPDATE_LIBRARY': {
       if (!Object.hasOwn(libraryActions, message.action)) throw new Error('未知的曲目库操作');
@@ -99,19 +111,25 @@ async function applyPlayerMessage(state, message) {
     case 'PLAY_TRACK': {
       const track = normalizeTrack(message.track);
       if (!track.id) throw new Error('没有可播放的哔哩哔哩视频');
-      return { status: await startTrack(selectTrack(addToQueue(state, track), track.id), state) };
+      const next = selectTrack(addToQueue(state, track), track.id);
+      return { status: await startQueue(next, { previous: state, allowSkip: false }) };
     }
     case 'PLAY_COLLECTION': {
       const collection = message.tracks || message.cloudPlaylist?.tracks;
-      const tracks = Array.isArray(collection) ? collection.filter((track) => normalizeTrack(track).id)
-        : message.favorites ? getFavoriteTracks(state) : getPlaylistTracks(state, message.playlistId);
+      const tracks = message.favorites ? getFavoriteTracks(state)
+        : Array.isArray(collection) ? collection.filter((track) => normalizeTrack(track).id)
+          : getPlaylistTracks(state, message.playlistId);
       if (!tracks.length) throw new Error('歌单没有可播放的歌曲');
-      return { status: await startTrack(replaceQueue(state, tracks, message.startTrackId), state) };
+      const next = replaceQueue(state, tracks, message.startTrackId);
+      if (message.startTrackId && next.selectedTrackId !== message.startTrackId) {
+        throw new Error('列表里找不到这首歌，请重新选择');
+      }
+      return { status: await startQueue(next, { previous: state, allowSkip: !message.startTrackId }) };
     }
     case 'CLEAR_QUEUE':
       return changeQueue(state, clearQueue(state));
     case 'REMOVE_QUEUE_TRACK':
-      return changeQueue(state, removeFromQueue(state, message.trackId));
+      return changeQueue(state, removeFromQueue(state, message.trackId), !superseded);
     case 'PLAYER_COMMAND':
     case 'MEDIA_SESSION_COMMAND':
       return handleCommand(state, message.command);
@@ -150,16 +168,24 @@ async function applyPlayerMessage(state, message) {
   }
 }
 
-async function changeQueue(state, next) {
+async function changeQueue(state, next, autoplay = false) {
   if (next.selectedTrackId === state.selectedTrackId) {
     await persist(next);
     return;
   }
-  const status = await readPlaybackStatus(state);
-  if (status) await sendOffscreenMessage({ action: 'stop' });
-  if (state.isPlaying && next.selectedTrackId) return { status: await startTrack(next) };
-  await persist(setPlaying(next, false));
+  if (autoplay && state.isPlaying && next.selectedTrackId) {
+    return { status: await startQueue(next, { previous: state, allowSkip: false }) };
+  }
+  await publishSelection(state, setPlaying(next, false));
   return { status: null };
+}
+
+async function publishSelection(previous, next) {
+  // Only stop the old audio after the new queue is safely stored.
+  await persist(next);
+  if (previous.playbackId && await hasOffscreenDocument()) {
+    await sendOffscreenMessage({ action: 'stop', playbackId: previous.playbackId });
+  }
 }
 
 async function handleCommand(state, command) {
@@ -167,10 +193,12 @@ async function handleCommand(state, command) {
   if (!track) throw new Error('请先选择一首歌曲');
   if (command === 'next-track' || command === 'previous-track') {
     const next = (command === 'next-track' ? nextTrack : previousTrack)(state);
-    return { status: await startTrack(next, state) };
+    return { status: await startTrack(next, { previous: state }) };
   }
 
+  const version = selectionVersion;
   const status = await readPlaybackStatus(state);
+  if (version !== selectionVersion) return;
   if (command === 'pause' || (command === 'toggle-playback' && status?.paused === false)) {
     const paused = status ? await sendOffscreenMessage({ action: 'pause' }) : null;
     const playbackPosition = paused?.ended ? 0 : paused?.currentTime ?? state.playbackPosition;
@@ -179,30 +207,39 @@ async function handleCommand(state, command) {
   }
   if (command !== 'play' && command !== 'toggle-playback') throw new Error('未知的播放控制');
   if (status?.paused === false) return { status };
-  if (status && !status.ended) {
-    let resumed;
-    try {
-      resumed = await sendOffscreenMessage({ action: 'resume', volume: state.volume });
-    } catch {
-      return { status: await startTrack(state, null, status.currentTime) };
-    }
-    await commitPlayback(setPlaying({ ...markRecentlyPlayed(state, track), error: '' }, true), 'pause');
-    return { status: resumed };
-  }
-  return { status: await startTrack(state, null, status?.ended ? 0 : state.playbackPosition) };
+  return { status: await startTrack(state, { resume: status }) };
 }
 
-async function startTrack(state, previous = null, currentTime = 0) {
+// Transport controls stay within the current queue. Resume an existing audio
+// session if possible, otherwise reopen the source at the saved position.
+async function startTrack(state, { previous, resume }) {
+  const controller = activeLoad = new AbortController();
   let started;
   try {
-    started = await openTrack(state, currentTime);
+    if (resume && !resume.ended) {
+      const status = await sendOffscreenMessage({
+        action: 'resume', playbackId: state.playbackId, volume: state.volume
+      }, controller.signal).catch(() => null);
+      if (controller.signal.aborted) return null;
+      if (status) {
+        const next = markRecentlyPlayed(state, getSelectedTrack(state));
+        started = { next: { ...next, isPlaying: true, error: '' }, status, rollback: 'pause' };
+      }
+    }
+    if (!started) {
+      const position = previous || resume?.ended ? 0 : resume?.currentTime ?? state.playbackPosition;
+      started = await openTrack(state, position, controller.signal);
+    }
   } catch (error) {
+    if (controller.signal.aborted) return null;
     if (previous && (!previous.playbackId || await readPlaybackStatus(previous))) {
       await persist({ ...previous, error: error.message });
     } else await savePlaybackError(state, error.message);
     throw error;
+  } finally {
+    activeLoad = null;
   }
-  await commitPlayback(started.next);
+  await commitPlayback(started.next, started.rollback);
   return started.status;
 }
 
@@ -257,7 +294,9 @@ async function readPlaybackStatus(state) {
 }
 
 async function synchronizePlayback(state) {
+  const version = selectionVersion;
   const status = await readPlaybackStatus(state);
+  if (version !== selectionVersion) return null;
   if (status?.ended && state.isPlaying) return (await advanceAfterEnd(state)) || status;
   const isPlaying = Boolean(status && !status.paused);
   const playbackId = status?.playbackId || null;
@@ -275,36 +314,56 @@ async function checkpoint(state, status) {
 }
 
 async function advanceAfterEnd(state) {
-  let next = finishSelectedTrack(state, state.selectedTrackId);
+  const next = finishSelectedTrack(state, state.selectedTrackId);
   if (!next.isPlaying) {
     await persist(next);
     return null;
   }
-  const controller = autoAdvance = new AbortController();
+  return startQueue(next);
+}
+
+async function startQueue(selection, { previous, allowSkip = true } = {}) {
+  const controller = activeLoad = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
   const tried = new Set();
+  const initial = { ...selection, playbackPosition: 0, playbackId: null, isPlaying: false, error: '' };
+  let next = initial;
   let started, failure;
   try {
+    if (previous) {
+      // Publish a manual choice before resolving audio. A failed source must
+      // leave this queue available for retry, even when the old song worked.
+      await publishSelection(previous, initial);
+    }
     while (true) {
-      next = { ...next, playbackPosition: 0, playbackId: null };
       tried.add(next.selectedTrackId);
       try {
+        signal.throwIfAborted();
         started = await openTrack(next, 0, signal);
         break;
       } catch (error) {
         failure = error;
-        if (signal.aborted || tried.size >= maxAutoAttempts || globalThis.navigator?.onLine === false) break;
-        const candidate = finishSelectedTrack(next, next.selectedTrackId);
+        if (!allowSkip || signal.aborted || tried.size >= maxAutoAttempts || globalThis.navigator?.onLine === false) break;
+        const candidate = finishSelectedTrack(setPlaying(next, true), next.selectedTrackId);
         if (!candidate.isPlaying || tried.has(candidate.selectedTrackId)) break;
         next = candidate;
       }
     }
   } finally {
-    autoAdvance = null;
+    activeLoad = null;
   }
   if (!started) {
+    if (controller.signal.aborted) {
+      if (!previous) await savePlaybackError(next, '');
+      return null;
+    }
     const reason = signal.aborted ? '连接音频超时' : failure.message;
-    await savePlaybackError(next, controller.signal.aborted ? '' : '自动播放已暂停，' + reason);
+    if (previous) {
+      const error = tried.size > 1 ? '前 ' + tried.size + ' 首暂时无法播放，' + reason : reason;
+      await savePlaybackError(initial, error);
+      throw new Error(error);
+    }
+    await savePlaybackError(next, '自动播放已暂停，' + reason);
     return null;
   }
   if (tried.size > 1) started.next.error = '已跳过 ' + (tried.size - 1) + ' 首暂时无法播放的歌曲';

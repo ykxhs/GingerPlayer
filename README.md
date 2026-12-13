@@ -5,7 +5,7 @@
 <p align="center">在 Chrome 里听 B 站的歌。关掉弹窗，音乐继续。</p>
 
 <p align="center">
-  <a href="https://github.com/ykxhs/GingerPlayer/raw/refs/heads/main/downloads/GingerPlayer.zip"><strong>下载播放器 v0.4.1 · ZIP</strong></a>　·　
+  <a href="https://github.com/ykxhs/GingerPlayer/raw/refs/heads/main/downloads/GingerPlayer.zip"><strong>下载播放器 v0.4.2 · ZIP</strong></a>　·　
   <a href="https://ginger-player-catalog.gingerplayer-ykxhs.workers.dev/">在线选歌</a>　·　
   <a href="docs/catalog.md">曲目表</a>　·　
   <a href="https://github.com/ykxhs/GingerPlayer/issues/new/choose">推荐歌曲或反馈问题</a>
@@ -64,7 +64,9 @@
 
 ## 播放与快捷键
 
-点歌单或曲库里的歌，会从该首开始接着播放列表。「播放全部」替换当前队列，点歌曲旁的加号可以追加，点「··· → 下一首播放」可以插队。播放键左侧的模式按钮可切换顺序播放、列表循环、单曲循环和随机播放。
+想只听收藏，打开「收藏」点「播放全部」，队列会立即换成你的收藏。点歌单或曲库里的某首歌，会从这首开始接着播。音频还在连接时也可以换歌，播放器会按最后一次选择播放。
+
+想保留当前队列，点歌曲旁的加号可以追加，点「··· → 下一首播放」可以插队。播放键左侧的模式按钮可切换顺序播放、列表循环、单曲循环和随机播放。
 
 | 操作 | 快捷键 |
 | --- | --- |
@@ -74,7 +76,9 @@
 
 快捷键冲突时，可在 `chrome://extensions/shortcuts` 更改。也可以用浏览器的媒体控件切歌。
 
-**接着上次的位置听。** 播放时每隔约 10 秒在本机记录一次进度，拖动或暂停时也会记录。重开浏览器后点播放即可继续。自动切歌遇到无法播放的音源时，播放器会尝试后面的歌曲，最多连续尝试 3 首。单曲循环和手动点歌不会自动跳到别的歌。
+**接着上次的位置听。** 播放时每隔约 10 秒在本机记录一次进度，拖动或暂停时也会记录。重开浏览器后点播放即可继续。
+
+**遇到失效音源。** 「播放全部」和自动切歌最多连续尝试 3 首。单曲循环和手动点歌不会自动跳到别的歌。如果连接失败，新队列会保留，点播放可以重试。
 
 ## 更新和备份
 
